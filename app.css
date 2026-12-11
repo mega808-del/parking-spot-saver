@@ -28,6 +28,9 @@
 
 *,*::before,*::after{box-sizing:border-box;}
 
+/* hidden 속성은 항상 숨긴다 (.btn의 display 선언보다 우선) */
+[hidden]{display:none !important;}
+
 html{-webkit-text-size-adjust:100%;}
 
 body{

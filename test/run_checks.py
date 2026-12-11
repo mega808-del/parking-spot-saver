@@ -186,6 +186,8 @@ async def suite_A(ctx):
     record(await page.get_attribute("#cameraInput", "capture") == "environment", "A11 camera capture=environment")
     record("image/*" in (await page.get_attribute("#cameraInput", "accept") or ""), "A12 accept=image/*")
     record(await page.is_visible("#historyEmpty"), "A13 최근 기록 빈 안내")
+    record(await page.is_hidden("#btnCancel"), "A13b 새 기록 화면에 취소 버튼 숨김")
+    record(await page.is_hidden("#formClose"), "A13c 새 기록 화면에 닫기 버튼 숨김")
     foot = await page.inner_text(".foot")
     record("cozypick-privacy" in await page.get_attribute(".foot a", "href"), "A14 개인정보처리방침 링크")
     record("mega70707@gmail.com" in foot, "A15 문의 메일 표기")
@@ -238,6 +240,8 @@ async def suite_B(ctx):
     await page.click("#btnEdit")
     await page.wait_for_timeout(150)
     record(await page.is_visible("#formCard"), "B15 위치 수정 폼 열림")
+    record(await page.is_visible("#btnCancel"), "B15b 수정 모드에서 취소 버튼 표시")
+    record(await page.is_visible("#formClose"), "B15c 수정 모드에서 닫기 버튼 표시")
     await page.click('#floorChips .chip[data-floor="__custom"]')
     record(await page.is_visible("#floorCustom"), "B16 직접입력 칸 표시")
     await page.fill("#floorCustom", "지하 6층")
@@ -649,6 +653,21 @@ async def suite_H(browser):
         record(r2["overflow"] <= 0 and not r2["wide"], "%dpx 폼 화면 넘침 없음" % width,
                (r2["overflow"], r2["wide"]))
         record(not r2["small"], "%dpx 폼 터치 타깃 42px 이상" % width, r2["small"])
+        if width == 320:
+            await page.evaluate("""s => localStorage.setItem('pss.v1', JSON.stringify(s))""",
+                                {"active": {"id": "long", "floor": "지하 6층 별관", "pillar": "B1-34번 기둥 앞",
+                                            "tags": ["엘리베이터 앞", "무빙워크 옆", "입구 근처"],
+                                            "memo": "주차장 입구에서 가장 안쪽, 기둥 옆 빈자리",
+                                            "parkedAt": now - 300000, "photos": [],
+                                            "gps": {"lat": 37.5665, "lng": 126.978, "acc": 25, "at": now},
+                                            "freeMinutes": 30, "notified": False}, "history": []})
+            await page.reload(wait_until="load")
+            await page.wait_for_timeout(300)
+            rl = await page.evaluate(LAYOUT_JS)
+            record(rl["overflow"] <= 0 and not rl["wide"], "320px 긴 층·기둥 이름 넘침 없음",
+                   (rl["overflow"], rl["wide"]))
+            record(not rl["clipped"], "320px 긴 이름 글자 잘림 없음", rl["clipped"])
+            await page.screenshot(path=os.path.join(BROWSER_DIR, "pss-long-text-320.png"), full_page=False)
         await ctx.close()
 
 
@@ -709,6 +728,9 @@ async def suite_J(browser):
     await page.fill("#pillarInput", "C-14")
     await page.click('#tagChips .chip[data-tag="엘리베이터 앞"]')
     await page.fill("#memoInput", "2번 출구 가까운 자리")
+    await page.locator("#btnGps").scroll_into_view_if_needed()
+    await page.wait_for_timeout(350)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-form-360.png"))
     await page.set_input_files("#cameraInput", os.path.join(ASSETS, "photo1.jpg"))
     await page.wait_for_timeout(300)
     await page.click("#btnGps")
