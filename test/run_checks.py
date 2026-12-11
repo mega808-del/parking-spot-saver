@@ -1,0 +1,804 @@
+#!/usr/bin/env python3
+"""Parking Spot Saver 자동 검증 (Playwright + Chromium).
+
+검사 범위
+  A. 기본 로드 · 구조 · PWA 메타
+  B. 원터치 층·기둥 기록과 "현재 내 차 위치" 히어로
+  C. 기둥·출구 사진 저장 (Canvas 압축 → IndexedDB, 새로고침 유지, 확대·삭제)
+  D. 야외 GPS + 카카오·네이버·구글 지도 링크
+  E. 무료주차 타이머 (남은 시간 · 10분 경고 · 초과 · 직접입력)
+  F. 동승자 공유 (navigator.share / 클립보드 대체)
+  G. 출차 완료 · 최근 기록 · 여기 다시 주차 · 삭제/실행취소
+  H. 320 / 360 / 412px 레이아웃 (가로 넘침·글자 잘림·터치 크기)
+  I. 서비스 워커 오프라인 캐시
+  J. 스크린샷 캡처 (downloads/)
+
+실행: python3 test/run_checks.py
+"""
+import asyncio
+import functools
+import http.server
+import io
+import os
+import socketserver
+import sys
+import threading
+from datetime import datetime, timezone
+
+from PIL import Image
+from playwright.async_api import async_playwright
+
+# 이 환경의 Chromium은 공용 라이브러리를 별도 경로에서 읽는다 (없으면 무시)
+for _lib in ("/workspace/.browserdeps/root/usr/lib/x86_64-linux-gnu",
+             "/workspace/.libs/root/usr/lib/x86_64-linux-gnu"):
+    if os.path.isdir(_lib):
+        _cur = os.environ.get("LD_LIBRARY_PATH", "")
+        if _lib not in _cur:
+            os.environ["LD_LIBRARY_PATH"] = _lib + ((":" + _cur) if _cur else "")
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ASSETS = os.path.join(ROOT, "test", "_assets")
+DOWNLOADS = "/workspace/downloads"
+BROWSER_DIR = "/workspace/browser"
+PORT = 8791
+BASE = "http://127.0.0.1:%d" % PORT
+GEO = {"latitude": 37.5665, "longitude": 126.9780, "accuracy": 12}
+
+results = []
+
+
+def record(ok, name, detail=""):
+    results.append((bool(ok), name, detail))
+    print(("  PASS  " if ok else "  FAIL  ") + name + (("  — " + str(detail)) if (detail and not ok) else ""))
+
+
+async def check(page, name, js_expr=None, expect=None, timeout=None):
+    """js_expr 결과가 expect와 같으면 PASS."""
+    try:
+        val = await page.evaluate(js_expr) if isinstance(js_expr, str) else js_expr
+    except Exception as e:  # noqa: BLE001
+        record(False, name, "evaluate 오류: %r" % (e,))
+        return None
+    ok = (val == expect) if expect is not None else bool(val)
+    record(ok, name, "" if ok else "값=%r 기대=%r" % (val, expect))
+    return val
+
+
+def make_assets():
+    os.makedirs(ASSETS, exist_ok=True)
+    os.makedirs(BROWSER_DIR, exist_ok=True)
+    os.makedirs(DOWNLOADS, exist_ok=True)
+    make_pillar_photo(os.path.join(ASSETS, "photo1.jpg"))
+    for name, color, size in (("photo2.jpg", (30, 90, 200), (1600, 2400)),
+                              ("photo3.jpg", (20, 140, 90), (1200, 1200))):
+        path = os.path.join(ASSETS, name)
+        if not os.path.exists(path):
+            img = Image.new("RGB", size, color)
+            for x in range(0, size[0], 40):
+                for y in range(0, size[1], 40):
+                    if (x // 40 + y // 40) % 2 == 0:
+                        for dx in range(min(40, size[0] - x)):
+                            for dy in range(min(40, size[1] - y)):
+                                img.putpixel((x + dx, y + dy), (245, 245, 245))
+            img.save(path, "JPEG", quality=90)
+    return [os.path.join(ASSETS, n) for n in ("photo1.jpg", "photo2.jpg", "photo3.jpg")]
+
+
+def make_pillar_photo(path):
+    """주차장 기둥 사진처럼 보이는 테스트 이미지 (스크린샷용)."""
+    if os.path.exists(path):
+        return
+    import random
+    from PIL import ImageDraw, ImageFilter, ImageFont
+    random.seed(7)
+    W, H = 2000, 1400
+    img = Image.new("RGB", (W, H), (86, 88, 92))
+    d = ImageDraw.Draw(img)
+    # 콘크리트 벽 느낌 그라데이션
+    for y in range(H):
+        k = int(70 + 26 * (y / H))
+        d.line([(0, y), (W, y)], fill=(k, k + 2, k + 6))
+    # 바닥
+    d.polygon([(0, 1080), (W, 1010), (W, H), (0, H)], fill=(112, 112, 116))
+    # 노면 주차선
+    d.polygon([(120, H), (300, H), (620, 1040), (420, 1040)], fill=(232, 196, 60))
+    # 기둥
+    px0, px1, py0, py1 = 900, 1500, 150, 1290
+    d.rectangle([px0, py0, px1, py1], fill=(176, 174, 168))
+    d.rectangle([px0, py0, px0 + 60, py1], fill=(206, 204, 198))
+    d.rectangle([px1 - 60, py0, px1, py1], fill=(146, 144, 138))
+    # 안전 스트라이프
+    stripe_top = 1080
+    for i in range(-2, 16):
+        x = px0 + i * 44
+        poly = [(x, stripe_top), (x + 22, stripe_top), (x + 62, py1), (x + 40, py1)]
+        clipped = Image.new("RGB", (W, H), (0, 0, 0))
+        ImageDraw.Draw(clipped).polygon(poly, fill=(228, 190, 40))
+        mask = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(mask).rectangle([px0, stripe_top, px1, py1], fill=255)
+        img.paste(clipped, (0, 0), mask)
+    # 안내 표지판
+    d.rounded_rectangle([px0 + 90, py0 + 110, px1 - 90, py0 + 470], radius=18, fill=(24, 62, 160))
+    d.rounded_rectangle([px0 + 90, py0 + 110, px1 - 90, py0 + 470], radius=18, outline=(255, 255, 255), width=10)
+    font = None
+    for fp in ("/workspace/fonts-tmp/NanumGothic-ExtraBold.ttf",
+               "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.otf",
+               "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
+        if os.path.exists(fp):
+            font = ImageFont.truetype(fp, 165)
+            break
+    d.text(((px0 + px1) / 2, py0 + 290), "C-14", font=font, fill=(255, 255, 255), anchor="mm")
+    # 조명 얼룩 + 노이즈로 사진 느낌
+    light = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(light).ellipse([-300, -500, 1200, 900], fill=90)
+    light = light.filter(ImageFilter.GaussianBlur(220))
+    img = Image.composite(Image.new("RGB", (W, H), (255, 252, 240)), img, light.point(lambda v: v // 2))
+    noise = Image.effect_noise((W, H), 18).convert("L")
+    img = Image.composite(Image.new("RGB", (W, H), (255, 255, 255)), img,
+                          noise.point(lambda v: max(0, (v - 120) // 4)))
+    img.filter(ImageFilter.GaussianBlur(0.6)).save(path, "JPEG", quality=88)
+
+
+def serve():
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=ROOT)
+    socketserver.TCPServer.allow_reuse_address = True
+    httpd = socketserver.TCPServer(("127.0.0.1", PORT), handler)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    return httpd
+
+
+LAUNCH_ARGS = ["--no-sandbox", "--disable-dev-shm-usage"]
+
+
+async def new_page(ctx, script=None, fresh=True):
+    """새 페이지. fresh=True면 이전 테스트의 localStorage 기록을 지우고 시작한다."""
+    page = await ctx.new_page()
+    if script:
+        await page.add_init_script(script)
+    await page.goto(BASE + "/", wait_until="load")
+    if fresh:
+        await page.evaluate("() => localStorage.clear()")
+        await page.reload(wait_until="load")
+    await page.wait_for_timeout(160)
+    return page
+
+
+async def set_state(page, state):
+    await page.evaluate("s => localStorage.setItem('pss.v1', JSON.stringify(s))", state)
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(220)
+
+
+# ────────────────────────────── A. 기본 구조 ──────────────────────────────
+async def suite_A(ctx):
+    page = await new_page(ctx)
+    record(await page.title() == "주차 위치 저장 · Parking Spot Saver", "A1 타이틀", await page.title())
+    record(await page.get_attribute("html", "lang") == "ko", "A2 html lang=ko")
+    record(await page.get_attribute('link[rel="manifest"]', "href") == "./manifest.webmanifest", "A3 manifest 링크")
+    record(await page.get_attribute('meta[name="theme-color"]', "content") == "#0E1B3A", "A4 theme-color")
+    record(await page.is_visible("#hero"), "A5 히어로 표시")
+    record("아직 저장한 위치가 없어요" in await page.inner_text("#hero"), "A6 빈 상태 안내 문구")
+    record(await page.locator("#floorChips .chip").count() == 7, "A7 층 칩 7개")
+    record(await page.locator("#tagChips .chip").count() == 4, "A8 빠른 표시 4개")
+    record(await page.locator("#timerChips .chip").count() == 6, "A9 타이머 프리셋 6개")
+    record(await page.locator("#photoAdd .photo-btn").count() == 2, "A10 촬영/앨범 버튼")
+    record(await page.get_attribute("#cameraInput", "capture") == "environment", "A11 camera capture=environment")
+    record("image/*" in (await page.get_attribute("#cameraInput", "accept") or ""), "A12 accept=image/*")
+    record(await page.is_visible("#historyEmpty"), "A13 최근 기록 빈 안내")
+    foot = await page.inner_text(".foot")
+    record("cozypick-privacy" in await page.get_attribute(".foot a", "href"), "A14 개인정보처리방침 링크")
+    record("mega70707@gmail.com" in foot, "A15 문의 메일 표기")
+    # 아이콘 응답
+    for path in ("icons/icon-192.png", "icons/icon-512.png", "icons/icon.svg", "icons/icon-maskable-512.png"):
+        ok = await page.evaluate("""p => fetch(p).then(r => r.ok)""", path)
+        record(ok is True, "A16 아이콘 응답 " + path)
+    ico = await page.evaluate("""() => new Promise(res => { const i = new Image();
+        i.onload = () => res(i.naturalWidth); i.onerror = () => res(0);
+        i.src = './icons/icon.svg'; })""")
+    record(ico == 512, "A17 icon.svg 렌더 512px", ico)
+    await page.close()
+
+
+# ────────────────────── B. 원터치 기록 · 현재 내 차 위치 ──────────────────────
+async def suite_B(ctx):
+    page = await new_page(ctx)
+    await page.click('#floorChips .chip[data-floor="B2"]')
+    record(await page.get_attribute('#floorChips .chip[data-floor="B2"]', "aria-pressed") == "true", "B1 층 칩 선택 표시")
+    # 기둥 없이 저장 → 막힘
+    await page.click("#btnSave")
+    record(await page.is_visible("#formError"), "B2 기둥 없으면 오류 안내")
+    record("기둥·구역 번호" in await page.inner_text("#formError"), "B3 오류 문구")
+    record(await page.evaluate("() => !localStorage.getItem('pss.v1')"), "B4 저장 안 됨")
+
+    await page.fill("#pillarInput", "c-14")
+    await page.click('#tagChips .chip[data-tag="엘리베이터 앞"]')
+    await page.click('#tagChips .chip[data-tag="출구 근처"]')
+    await page.fill("#memoInput", "2번 출구 가까운 자리")
+    await page.click("#btnSave")
+    await page.wait_for_timeout(250)
+
+    hero = await page.inner_text("#hero")
+    record("현재 내 차 위치" in hero, "B5 히어로 '현재 내 차 위치'")
+    record(await page.inner_text("#heroFloor") == "B2", "B6 히어로 층 B2", await page.inner_text("#heroFloor"))
+    record(await page.inner_text("#heroPillar") == "C-14", "B7 기둥 대문자 정규화 C-14", await page.inner_text("#heroPillar"))
+    record("방금 전" in await page.inner_text("#heroElapsed"), "B8 경과 시간 표시")
+    record("엘리베이터 앞" in hero and "출구 근처" in hero, "B9 빠른 표시 히어로 반영")
+    record("2번 출구 가까운 자리" in hero, "B10 메모 히어로 반영")
+    record(await page.is_hidden("#formCard"), "B11 저장 후 폼 접힘 (1~2탭 흐름)")
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(st["active"]["pillar"] == "C-14" and st["active"]["floor"] == "B2", "B12 localStorage 기록")
+    record(st["active"]["tags"] == ["엘리베이터 앞", "출구 근처"], "B13 태그 순서 저장", st["active"]["tags"])
+
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(220)
+    record(await page.inner_text("#heroPillar") == "C-14", "B14 새로고침 후 유지")
+
+    # 직접입력 층
+    await page.click("#btnEdit")
+    await page.wait_for_timeout(150)
+    record(await page.is_visible("#formCard"), "B15 위치 수정 폼 열림")
+    await page.click('#floorChips .chip[data-floor="__custom"]')
+    record(await page.is_visible("#floorCustom"), "B16 직접입력 칸 표시")
+    await page.fill("#floorCustom", "지하 6층")
+    await page.click("#btnSave")
+    await page.wait_for_timeout(220)
+    record(await page.inner_text("#heroFloor") == "지하 6층", "B17 직접입력 층 반영")
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(st["active"]["tags"] == ["엘리베이터 앞", "출구 근처"], "B18 수정해도 태그 유지")
+    record(abs(st["active"]["parkedAt"] / 1000 - datetime.now().timestamp()) < 120, "B19 수정은 주차 시각 유지")
+
+    # 층 미선택 오류 (새 기록)
+    await page.evaluate("() => localStorage.removeItem('pss.v1')")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(200)
+    await page.fill("#pillarInput", "A3")
+    await page.click("#btnSave")
+    record("층을 선택" in await page.inner_text("#formError"), "B20 층 미선택 오류 안내")
+    await page.close()
+
+
+# ───────────────────────── C. 사진 저장 ─────────────────────────
+async def suite_C(ctx, photos):
+    page = await new_page(ctx)
+    await page.click('#floorChips .chip[data-floor="B1"]')
+    await page.fill("#pillarInput", "A3")
+    await page.set_input_files("#cameraInput", photos[0])
+    await page.wait_for_timeout(350)
+    record(await page.locator("#photoList .photo-thumb").count() == 1, "C1 사진 추가 썸네일")
+    thumb_w = await page.evaluate("""() => { const i = document.querySelector('#photoList .photo-thumb img');
+        return i && i.naturalWidth; }""")
+    record(bool(thumb_w), "C2 썸네일 이미지 로드", thumb_w)
+
+    await page.set_input_files("#cameraInput", photos[1])
+    await page.wait_for_timeout(300)
+    record(await page.locator("#photoList .photo-thumb").count() == 2, "C3 사진 2장")
+    record(await page.get_attribute("#btnCamera", "disabled") is not None, "C4 2장이면 추가 버튼 비활성")
+
+    await page.click("#btnSave")
+    await page.wait_for_timeout(900)
+    record(await page.locator("#heroPhotos .hero-photo").count() == 2, "C5 히어로 사진 2장")
+    loaded = await page.evaluate("""() => { const a = [...document.querySelectorAll('#heroPhotos img')];
+        return a.length === 2 && a.every(i => i.naturalWidth > 0); }""")
+    record(loaded, "C6 히어로 사진 표시")
+    info = await page.evaluate("""() => new Promise(res => { const req = indexedDB.open('pss-photos', 1);
+        req.onsuccess = () => { const db = req.result;
+            const tx = db.transaction('photos', 'readonly').objectStore('photos').getAll();
+            tx.onsuccess = () => res(tx.result.map(r => ({ type: r.type, size: r.blob.size }))); };
+        req.onerror = () => res('err'); })""")
+    record(isinstance(info, list) and len(info) == 2, "C7 IndexedDB에 사진 2건", info)
+    record(all(i["type"] == "image/jpeg" for i in info), "C8 JPEG로 압축 저장", info)
+    record(all(i["size"] < 400_000 for i in info), "C9 사진 용량 압축(<400KB)", [i["size"] for i in info])
+
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(600)
+    loaded2 = await page.evaluate("""() => { const a = [...document.querySelectorAll('#heroPhotos img')];
+        return a.length === 2 && a.every(i => i.naturalWidth > 0); }""")
+    record(loaded2, "C10 새로고침 후에도 사진 유지 (IndexedDB)")
+
+    await page.click("#heroPhotos .hero-photo")
+    await page.wait_for_timeout(400)
+    record(await page.is_visible("#modal"), "C11 사진 탭 → 크게 보기")
+    record(await page.evaluate("() => { const i = document.getElementById('modalImg'); return !!i.naturalWidth; }"), "C12 확대 이미지 표시")
+    await page.click("#btnPhotoDelete")
+    await page.wait_for_timeout(400)
+    record(await page.is_hidden("#modal"), "C13 삭제 후 모달 닫힘")
+    record(await page.locator("#heroPhotos .hero-photo").count() == 1, "C14 사진 1장 남음")
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(len(st["active"]["photos"]) == 1, "C15 기록에서도 사진 1장")
+    await page.click("#heroPhotos .hero-photo")
+    await page.wait_for_timeout(250)
+    await page.click("#btnModalClose")
+    await page.wait_for_timeout(150)
+    record(await page.is_hidden("#modal"), "C16 모달 닫기 버튼")
+
+    # 2장 초과 시도
+    await page.click("#btnEdit")
+    await page.wait_for_timeout(150)
+    await page.set_input_files("#galleryInput", photos[1])
+    await page.wait_for_timeout(250)
+    rec = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1')).active.photos.length")
+    record(rec == 1, "C17 기존 사진은 폼에서 유지(저장 전)", rec)
+    await page.click("#btnSave")
+    await page.wait_for_timeout(800)
+    record(await page.locator("#heroPhotos .hero-photo").count() == 2, "C18 수정으로 2장 채움")
+    await page.close()
+
+
+# ───────────────────────── D. GPS · 지도 ─────────────────────────
+async def suite_D(ctx):
+    page = await new_page(ctx)
+    await page.click("#btnGps")
+    await page.wait_for_timeout(700)
+    status = await page.inner_text("#gpsStatus")
+    record("정확도" in status, "D1 GPS 정확도 표시", status)
+    record("ok" in (await page.get_attribute("#gpsStatus", "class") or ""), "D2 GPS 성공 상태 클래스")
+    await page.click('#floorChips .chip[data-floor="B3"]')
+    await page.fill("#pillarInput", "D-7")
+    await page.click("#btnSave")
+    await page.wait_for_timeout(300)
+    hrefs = await page.evaluate("""() => [...document.querySelectorAll('.map-btn')].map(a => a.getAttribute('href'))""")
+    record(len(hrefs) == 3, "D3 지도 링크 3개", hrefs)
+    record(any("map.kakao.com" in h for h in hrefs), "D4 카카오맵 링크")
+    record(any("map.naver.com" in h for h in hrefs), "D5 네이버지도 링크")
+    record(any("google.com/maps" in h for h in hrefs), "D6 구글지도 링크")
+    record(all("37.5665" in h and "126.978" in h for h in hrefs), "D7 링크에 실제 좌표 포함", hrefs)
+    gps = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1')).active.gps")
+    record(abs(gps["lat"] - 37.5665) < 1e-4 and abs(gps["lng"] - 126.978) < 1e-4, "D8 GPS 좌표 저장", gps)
+    targets = await page.evaluate("""() => [...document.querySelectorAll('.map-btn')].map(a => a.target)""")
+    record(all(t == "_blank" for t in targets), "D10 지도 링크 새 창 열기")
+    labels = await page.inner_text(".map-row")
+    record("카카오맵" in labels and "네이버지도" in labels and "구글지도" in labels, "D11 지도 버튼 한글 라벨")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(250)
+    record(await page.locator(".map-btn").count() == 3, "D12 새로고침 후 지도 링크 유지")
+    await page.close()
+
+    # GPS 없는 히어로: GPS 잡기 버튼
+    page2 = await new_page(ctx)
+    await page2.click('#floorChips .chip[data-floor="B1"]')
+    await page2.fill("#pillarInput", "B2")
+    await page2.click("#btnSave")
+    await page2.wait_for_timeout(250)
+    record(await page2.is_visible("#heroGps"), "D13 GPS 없으면 히어로에 GPS 잡기 버튼")
+    await page2.click("#heroGps")
+    await page2.wait_for_timeout(700)
+    record(await page2.locator(".map-btn").count() == 3, "D14 히어로에서 GPS 저장 후 지도 링크")
+    await page2.close()
+
+    # 위치 거부 시 안내
+    bad_ctx = await ctx.browser.new_context(viewport={"width": 360, "height": 800}, locale="ko-KR")
+    page3 = await new_page(bad_ctx)
+    await page3.evaluate("""() => {
+        navigator.geolocation.getCurrentPosition = function (ok, err) {
+            err({ code: 1, message: 'denied' });
+        };
+    }""")
+    await page3.click("#btnGps")
+    await page3.wait_for_timeout(300)
+    record("위치 권한" in await page3.inner_text("#gpsStatus"), "D15 위치 거부 안내 문구")
+    await bad_ctx.close()
+
+
+# ───────────────────────── E. 무료주차 타이머 ─────────────────────────
+async def suite_E(ctx):
+    now = int(datetime.now().timestamp() * 1000)
+    page = await new_page(ctx)
+    await page.click('#floorChips .chip[data-floor="B2"]')
+    await page.fill("#pillarInput", "C-14")
+    await page.click('#timerChips .chip[data-min="30"]')
+    await page.click("#btnSave")
+    await page.wait_for_timeout(300)
+    record(await page.is_visible("#timerBox"), "E1 타이머 표시")
+    txt = await page.inner_text("#timerValue")
+    record("남은" in txt, "E2 남은 시간 표시", txt)
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(st["active"]["freeMinutes"] == 30, "E3 무료시간 저장", st["active"]["freeMinutes"])
+    record("30분" in await page.inner_text("#timerBox"), "E4 무료주차 30분 라벨")
+    # 초 단위가 보이는 구간(10분 이하)에서 카운트다운이 실제로 흐르는지
+    await set_state(page, {"active": {"id": "t1", "floor": "B2", "pillar": "C-14", "tags": [], "memo": "",
+                                      "parkedAt": now - 21 * 60 * 1000, "photos": [], "gps": None,
+                                      "freeMinutes": 30, "notified": False}, "history": []})
+    t1 = await page.inner_text("#timerValue")
+    await page.wait_for_timeout(1300)
+    t2 = await page.inner_text("#timerValue")
+    record(t1 != t2, "E5 1초마다 카운트다운 갱신", (t1, t2))
+
+    # 10분 이하 경고
+    await set_state(page, {"active": {"id": "w1", "floor": "B2", "pillar": "C-14", "tags": [], "memo": "",
+                                      "parkedAt": now - 22 * 60 * 1000, "photos": [], "gps": None,
+                                      "freeMinutes": 30, "notified": False}, "history": []})
+    cls = await page.get_attribute("#timerBox", "class")
+    record("is-warn" in cls, "E6 10분 이하 경고 클래스", cls)
+    record("곧 끝나요" in await page.inner_text("#timerBox"), "E7 10분 이하 경고 문구")
+    record("초" in await page.inner_text("#timerValue"), "E8 10분 이하 초 단위 표시",
+           await page.inner_text("#timerValue"))
+
+    # 초과
+    await set_state(page, {"active": {"id": "o1", "floor": "B2", "pillar": "C-14", "tags": [], "memo": "",
+                                      "parkedAt": now - 45 * 60 * 1000, "photos": [], "gps": None,
+                                      "freeMinutes": 30, "notified": False}, "history": []})
+    cls = await page.get_attribute("#timerBox", "class")
+    over = await page.inner_text("#timerValue")
+    record("is-over" in cls, "E9 초과 클래스", cls)
+    record("무료시간 초과 +" in over, "E10 초과 문구", over)
+    record("추가 요금" in await page.inner_text("#timerNote"), "E11 초과 안내 문구")
+
+    # 직접입력 90분
+    await page.evaluate("() => localStorage.removeItem('pss.v1')")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(200)
+    await page.click('#floorChips .chip[data-floor="B1"]')
+    await page.fill("#pillarInput", "A1")
+    await page.click('#timerChips .chip[data-min="__custom"]')
+    record(await page.is_visible("#timerCustom"), "E12 직접입력 칸 표시")
+    await page.fill("#timerCustom", "90")
+    await page.click("#btnSave")
+    await page.wait_for_timeout(300)
+    record("1시간 30분" in await page.inner_text("#timerBox"), "E13 직접입력 라벨", await page.inner_text("#timerBox"))
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(st["active"]["freeMinutes"] == 90, "E14 직접입력 값 저장", st["active"]["freeMinutes"])
+
+    # 설정 안 함
+    await page.click("#btnEdit")
+    await page.wait_for_timeout(150)
+    await page.click('#timerChips .chip[data-min="0"]')
+    await page.click("#btnSave")
+    await page.wait_for_timeout(300)
+    record(await page.locator("#timerBox").count() == 0, "E15 설정 안 함 → 타이머 없음")
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(st["active"]["freeMinutes"] is None, "E16 무료시간 null 저장")
+
+    # 무료시간 직접입력 미기입 오류
+    await page.evaluate("() => localStorage.removeItem('pss.v1')")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(200)
+    await page.click('#floorChips .chip[data-floor="B1"]')
+    await page.fill("#pillarInput", "Z9")
+    await page.click('#timerChips .chip[data-min="__custom"]')
+    await page.click("#btnSave")
+    record("무료주차 시간" in await page.inner_text("#formError"), "E17 무료시간 미입력 오류")
+    await page.close()
+
+
+# ───────────────────────── F. 공유 ─────────────────────────
+async def suite_F(ctx):
+    share_script = """window.__shared = null;
+        navigator.share = function (d) { window.__shared = d; return Promise.resolve(); };"""
+    page = await new_page(ctx, share_script)
+    await page.click('#floorChips .chip[data-floor="B4"]')
+    await page.fill("#pillarInput", "E-22")
+    await page.click('#tagChips .chip[data-tag="무빙워크 옆"]')
+    await page.fill("#memoInput", "엘리베이터 옆")
+    await page.click("#btnGps")
+    await page.wait_for_timeout(600)
+    await page.click("#btnSave")
+    await page.wait_for_timeout(300)
+    await page.click("#btnShare")
+    await page.wait_for_timeout(300)
+    shared = await page.evaluate("() => window.__shared")
+    record(bool(shared), "F1 navigator.share 호출")
+    text = (shared or {}).get("text", "")
+    record("내 차 위치" in text, "F2 공유 문구 제목")
+    record("B4" in text and "E-22" in text, "F3 공유 문구에 층·기둥", text)
+    record("무빙워크 옆" in text and "엘리베이터 옆" in text, "F4 공유 문구에 표시·메모")
+    record("지도:" in text and "map.kakao.com" in text, "F5 공유 문구에 지도 링크", text)
+    record("무료주차" not in text, "F6 무료주차 없으면 문구 생략")
+    record("공유했어요" in await page.inner_text("#toast"), "F7 공유 완료 토스트")
+    await page.close()
+
+    # navigator.share 없음 → 클립보드
+    no_share = """window.__copied = null;
+        try { Object.defineProperty(navigator, 'share', { value: undefined, configurable: true }); } catch (e) {}
+        Object.defineProperty(navigator, 'clipboard', { configurable: true,
+            value: { writeText: function (t) { window.__copied = t; return Promise.resolve(); } } });"""
+    page2 = await new_page(ctx, no_share)
+    await page2.click('#floorChips .chip[data-floor="지상"]')
+    await page2.fill("#pillarInput", "T-1")
+    await page2.click("#btnSave")
+    await page2.wait_for_timeout(250)
+    await page2.click("#btnShare")
+    await page2.wait_for_timeout(350)
+    copied = await page2.evaluate("() => window.__copied")
+    record(bool(copied), "F8 공유 미지원 → 클립보드 복사")
+    record("T-1" in (copied or ""), "F9 복사 문구에 기둥")
+    record("복사했어요" in await page2.inner_text("#toast"), "F10 복사 토스트 안내")
+    await page2.close()
+
+
+# ─────────────── G. 출차 완료 · 최근 기록 · 다시 주차 ───────────────
+async def suite_G(ctx):
+    page = await new_page(ctx)
+    await page.click('#floorChips .chip[data-floor="B2"]')
+    await page.fill("#pillarInput", "C-14")
+    await page.click('#tagChips .chip[data-tag="엘리베이터 앞"]')
+    await page.click("#btnSave")
+    await page.wait_for_timeout(250)
+    await page.click("#btnExit")
+    await page.wait_for_timeout(300)
+    record("아직 저장한 위치가 없어요" in await page.inner_text("#hero"), "G1 출차 후 빈 상태")
+    record(await page.locator(".history-item").count() == 1, "G2 최근 기록 1건")
+    record(await page.inner_text("#historyCount") == "1", "G3 기록 개수 배지")
+    item = await page.inner_text(".history-item")
+    record("C-14" in item and "B2" in item and "엘리베이터 앞" in item, "G4 기록 내용", item)
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(st["active"] is None and len(st["history"]) == 1, "G5 출차 상태 저장")
+    record(await page.is_visible("#toastAction"), "G6 출차 직후 실행취소 버튼 노출")
+    await page.wait_for_timeout(5400)
+    record(await page.is_hidden("#toast"), "G7 안내가 5초 뒤 사라짐")
+    record(await page.locator(".history-item").count() == 1, "G8 안내가 사라져도 기록은 유지")
+
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(250)
+    record(await page.locator(".history-item").count() == 1, "G8b 새로고침 후 기록 유지")
+
+    await page.close()
+
+    # 실행취소
+    page = await new_page(ctx)
+    await page.click('#floorChips .chip[data-floor="B1"]')
+    await page.fill("#pillarInput", "K-9")
+    await page.click("#btnSave")
+    await page.wait_for_timeout(250)
+    await page.click("#btnExit")
+    await page.wait_for_timeout(250)
+    await page.click("#toastAction")
+    await page.wait_for_timeout(300)
+    record(await page.is_visible("#heroFloor"), "G9 출차 실행취소 → 히어로 복귀")
+    record(await page.inner_text("#heroPillar") == "K-9", "G10 실행취소 기둥 유지")
+    record(await page.locator(".history-item").count() == 0, "G11 실행취소 후 기록 제거")
+
+    # 여기 다시 주차
+    await page.click("#btnExit")
+    await page.wait_for_timeout(250)
+    await page.click('.history-item [data-act="reuse"]')
+    await page.wait_for_timeout(300)
+    record(await page.inner_text("#heroPillar") == "K-9", "G12 여기 다시 주차 → 히어로 복원")
+    record("방금 전" in await page.inner_text("#heroElapsed"), "G13 다시 주차 시 주차 시각 갱신")
+    record(await page.locator(".history-item").count() == 0, "G14 다시 주차한 기록은 목록에서 제거")
+
+    # 삭제 + 실행취소
+    await page.click("#btnExit")
+    await page.wait_for_timeout(250)
+    await page.click('.history-item [data-act="del"]')
+    await page.wait_for_timeout(250)
+    record(await page.locator(".history-item").count() == 0, "G15 기록 삭제")
+    record(await page.is_visible("#toastAction"), "G16 삭제 실행취소 버튼")
+    await page.click("#toastAction")
+    await page.wait_for_timeout(300)
+    record(await page.locator(".history-item").count() == 1, "G17 삭제 실행취소 복원")
+
+    # 20건 제한
+    hist = []
+    for i in range(25):
+        hist.append({"id": "h%d" % i, "floor": "B1", "pillar": "P-%d" % i, "tags": [], "memo": "",
+                     "parkedAt": 1770000000000 - i * 1000, "leftAt": 1770000000000 - i * 1000 + 600000,
+                     "photos": [], "gps": None, "freeMinutes": None})
+    await set_state(page, {"active": None, "history": hist[:20]})
+    await page.click('#floorChips .chip[data-floor="B5"]')
+    await page.fill("#pillarInput", "NEW-1")
+    await page.click("#btnSave")
+    await page.wait_for_timeout(300)
+    await page.click("#btnExit")
+    await page.wait_for_timeout(300)
+    cnt = await page.locator(".history-item").count()
+    record(cnt == 20, "G18 최근 기록 20건 제한", cnt)
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(st["history"][0]["pillar"] == "NEW-1", "G19 최신 기록이 맨 위")
+    await page.close()
+
+
+# ───────────────────────── H. 레이아웃 ─────────────────────────
+LAYOUT_JS = """() => {
+  const de = document.documentElement;
+  const vw = window.innerWidth;
+  const overflow = de.scrollWidth - de.clientWidth;
+  const wide = [...document.querySelectorAll('body *')].filter(el => {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    if (getComputedStyle(el).position === 'fixed') return false;
+    return r.right > vw + 1.5 || r.left < -1.5;
+  }).map(el => el.className || el.tagName).slice(0, 6);
+  const clipped = [...document.querySelectorAll('body *')].filter(el => {
+    const cs = getComputedStyle(el);
+    if (cs.overflowX !== 'hidden' || cs.textOverflow === 'ellipsis') return false;
+    return el.scrollWidth - el.clientWidth > 2;
+  }).map(el => el.className || el.tagName).slice(0, 6);
+  const small = [...document.querySelectorAll('button, a.map-btn, input')].filter(el => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.height < 42;
+  }).map(el => (el.id || el.className) + ':' + Math.round(el.getBoundingClientRect().height)).slice(0, 8);
+  return { vw, overflow, wide, clipped, small, bodyScroll: document.body.scrollHeight };
+}"""
+
+
+async def suite_H(browser):
+    now = int(datetime.now().timestamp() * 1000)
+    for width in (320, 360, 412):
+        ctx = await browser.new_context(viewport={"width": width, "height": 780},
+                                        device_scale_factor=2, locale="ko-KR")
+        page = await ctx.new_page()
+        await page.goto(BASE + "/", wait_until="load")
+        await page.evaluate("""s => localStorage.setItem('pss.v1', JSON.stringify(s))""",
+                            {"active": {"id": "lay", "floor": "지상", "pillar": "C-14",
+                                        "tags": ["엘리베이터 앞", "무빙워크 옆"], "memo": "2번 출구 가까운 자리",
+                                        "parkedAt": now - 95 * 60 * 1000, "photos": [],
+                                        "gps": {"lat": 37.5665, "lng": 126.978, "acc": 9, "at": now},
+                                        "freeMinutes": 120, "notified": False},
+                             "history": [{"id": "h1", "floor": "B3", "pillar": "A-1", "tags": ["입구 근처"],
+                                          "memo": "", "parkedAt": now - 86400000, "leftAt": now - 86000000,
+                                          "photos": [], "gps": None, "freeMinutes": 30}]})
+        await page.reload(wait_until="load")
+        await page.wait_for_timeout(300)
+        r = await page.evaluate(LAYOUT_JS)
+        record(r["overflow"] <= 0, "%dpx 가로 넘침 없음" % width, r["overflow"])
+        record(not r["wide"], "%dpx 화면 밖 요소 없음" % width, r["wide"])
+        record(not r["clipped"], "%dpx 글자 잘림 없음" % width, r["clipped"])
+        record(not r["small"], "%dpx 터치 타깃 42px 이상" % width, r["small"])
+        # 히어로 큰 글씨 실제 크기
+        sizes = await page.evaluate("""() => ({
+           floor: parseFloat(getComputedStyle(document.getElementById('heroFloor')).fontSize),
+           pillar: parseFloat(getComputedStyle(document.getElementById('heroPillar')).fontSize),
+           body: parseFloat(getComputedStyle(document.body).fontSize)})""")
+        record(sizes["floor"] >= 28 and sizes["pillar"] >= 30 and sizes["body"] >= 16,
+               "%dpx 큰 글씨 크기" % width, sizes)
+        # 폼 화면도 확인
+        await page.click("#btnEdit")
+        await page.wait_for_timeout(250)
+        r2 = await page.evaluate(LAYOUT_JS)
+        record(r2["overflow"] <= 0 and not r2["wide"], "%dpx 폼 화면 넘침 없음" % width,
+               (r2["overflow"], r2["wide"]))
+        record(not r2["small"], "%dpx 폼 터치 타깃 42px 이상" % width, r2["small"])
+        await ctx.close()
+
+
+# ───────────────────────── I. 서비스 워커 ─────────────────────────
+async def suite_I(browser):
+    ctx = await browser.new_context(viewport={"width": 360, "height": 800}, locale="ko-KR")
+    page = await ctx.new_page()
+    await page.goto(BASE + "/", wait_until="load")
+    ok = await page.evaluate("""() => navigator.serviceWorker.ready
+        .then(r => !!r.active)
+        .catch(() => false)""")
+    record(ok is True, "I1 서비스 워커 활성화")
+    cached = await page.evaluate("""() => caches.keys()""")
+    record(any(k.startswith("pss-") for k in cached), "I2 캐시 생성", cached)
+    files = await page.evaluate("""() => caches.open('pss-v1')
+        .then(c => c.keys()).then(ks => ks.map(r => new URL(r.url).pathname))""")
+    for need in ("/index.html", "/app.css", "/app.js", "/manifest.webmanifest", "/icons/icon-192.png"):
+        record(any(p.endswith(need) for p in files), "I3 캐시에 " + need, files)
+    await page.wait_for_timeout(400)
+    await ctx.set_offline(True)
+    try:
+        await page.reload(wait_until="load", timeout=15000)
+        await page.wait_for_timeout(400)
+        offline_ok = "주차 위치" in await page.inner_text("body")
+    except Exception as e:  # noqa: BLE001
+        offline_ok = False
+        record(False, "I4 오프라인 재로드 예외", repr(e))
+    record(offline_ok, "I4 오프라인에서도 앱이 열림")
+    await ctx.set_offline(False)
+    await ctx.close()
+
+
+# ───────────────────── J. 스크린샷 + 오류 검사 ─────────────────────
+async def suite_J(browser):
+    now = int(datetime.now().timestamp() * 1000)
+    errors = []
+    ctx = await browser.new_context(viewport={"width": 360, "height": 900}, device_scale_factor=2,
+                                    locale="ko-KR", timezone_id="Asia/Seoul")
+    # 이 샌드박스의 fontconfig 기본 글꼴이 세리프라, Android 기본 글꼴(Noto Sans CJK KR)로 고정해
+    # 실제 폰 화면과 같은 모습으로 캡처한다. (앱 CSS는 시스템 산세리프 스택을 쓴다)
+    await ctx.add_init_script("""
+        document.addEventListener('DOMContentLoaded', function () {
+          var st = document.createElement('style');
+          st.textContent = 'body,button,input,textarea{font-family:"Noto Sans CJK KR",sans-serif !important}';
+          document.head.appendChild(st);
+        });
+    """)
+    await ctx.grant_permissions(["geolocation"], origin=BASE)
+    await ctx.set_geolocation(GEO)
+    page = await ctx.new_page()
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: errors.append("pageerror: %s" % e))
+    await page.goto(BASE + "/", wait_until="load")
+    await page.wait_for_timeout(400)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-home-360.png"), full_page=False)
+
+    await page.click('#floorChips .chip[data-floor="B2"]')
+    await page.fill("#pillarInput", "C-14")
+    await page.click('#tagChips .chip[data-tag="엘리베이터 앞"]')
+    await page.fill("#memoInput", "2번 출구 가까운 자리")
+    await page.set_input_files("#cameraInput", os.path.join(ASSETS, "photo1.jpg"))
+    await page.wait_for_timeout(300)
+    await page.click("#btnGps")
+    await page.wait_for_timeout(700)
+    await page.click('#timerChips .chip[data-min="120"]')
+    await page.click("#btnSave")
+    await page.wait_for_timeout(1200)
+    # 주차 1시간 5분 전으로 바꿔 타이머가 보이도록
+    await page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('pss.v1'));
+        s.active.parkedAt = Date.now() - 65 * 60 * 1000;
+        s.history = [{ id: 'shot-h1', floor: 'B3', pillar: 'A-7', tags: ['입구 근처'], memo: '어제 점심때',
+                       parkedAt: Date.now() - 26 * 60 * 60 * 1000, leftAt: Date.now() - 24 * 60 * 60 * 1000,
+                       photos: [], gps: null, freeMinutes: 60 }];
+        localStorage.setItem('pss.v1', JSON.stringify(s)); }""")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(700)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-saved-360.png"), full_page=True)
+    await page.screenshot(path=os.path.join(BROWSER_DIR, "pss-saved-viewport-360.png"), full_page=False)
+    record(not errors, "J1 콘솔 오류 없음", errors[:4])
+    await ctx.close()
+
+
+async def main():
+    photos = make_assets()
+    httpd = serve()
+    print("서버:", BASE, "| 루트:", ROOT)
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(args=LAUNCH_ARGS)
+        print("\n[A] 기본 구조")
+        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2,
+                                        locale="ko-KR", permissions=["geolocation"], geolocation=GEO)
+        ctx.set_default_timeout(12000)
+        await suite_A(ctx)
+        await ctx.close()
+
+        print("\n[B] 기록 · 히어로")
+        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2, locale="ko-KR")
+        await suite_B(ctx)
+        await ctx.close()
+
+        print("\n[C] 사진 저장")
+        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2, locale="ko-KR")
+        await suite_C(ctx, photos)
+        await ctx.close()
+
+        print("\n[D] GPS · 지도")
+        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2,
+                                        locale="ko-KR", permissions=["geolocation"], geolocation=GEO)
+        await suite_D(ctx)
+        await ctx.close()
+
+        print("\n[E] 무료주차 타이머")
+        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2, locale="ko-KR")
+        await suite_E(ctx)
+        await ctx.close()
+
+        print("\n[F] 공유")
+        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2,
+                                        locale="ko-KR", permissions=["geolocation"], geolocation=GEO)
+        await suite_F(ctx)
+        await ctx.close()
+
+        print("\n[G] 출차 · 최근 기록")
+        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2, locale="ko-KR")
+        await suite_G(ctx)
+        await ctx.close()
+
+        print("\n[H] 레이아웃 320/360/412")
+        await suite_H(browser)
+
+        print("\n[I] 서비스 워커 · 오프라인")
+        await suite_I(browser)
+
+        print("\n[J] 스크린샷 · 콘솔 오류")
+        await suite_J(browser)
+
+        await browser.close()
+    httpd.shutdown()
+
+    passed = sum(1 for ok, _, _ in results if ok)
+    failed = [(n, d) for ok, n, d in results if not ok]
+    print("\n" + "=" * 62)
+    print("결과: %d/%d 통과" % (passed, len(results)))
+    if failed:
+        print("실패:")
+        for n, d in failed:
+            print("  - %s :: %s" % (n, d))
+    print("=" * 62)
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

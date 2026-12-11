@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>주차 위치 저장 · Parking Spot Saver</title>
+<meta name="description" content="주차한 층과 기둥을 1초 만에 기록하고 사진, GPS, 무료주차 타이머까지 한 화면에서 확인하는 주차 위치 앱입니다.">
+<meta name="theme-color" content="#0E1B3A">
+<meta name="color-scheme" content="light">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png">
+<link rel="icon" type="image/png" sizes="96x96" href="./icons/favicon-96.png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="주차 위치">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="./app.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <span class="brand-mark" aria-hidden="true">P</span>
+    <div class="brand-text">
+      <h1>주차 위치</h1>
+      <p class="brand-sub">PARKING SPOT SAVER</p>
+    </div>
+  </header>
+
+  <main>
+    <!-- 현재 내 차 위치 / 빈 상태 -->
+    <section id="hero" class="hero" aria-live="polite"></section>
+
+    <!-- 주차 자리 기록 -->
+    <section id="formCard" class="card form-card">
+      <div class="card-head">
+        <h2 id="formTitle">주차 자리 기록</h2>
+        <button type="button" id="formClose" class="link-btn" hidden>닫기</button>
+      </div>
+
+      <div class="field">
+        <span class="label">층</span>
+        <div class="chips" id="floorChips" role="group" aria-label="주차한 층">
+          <button type="button" class="chip" data-floor="지상">지상</button>
+          <button type="button" class="chip" data-floor="B1">B1</button>
+          <button type="button" class="chip" data-floor="B2">B2</button>
+          <button type="button" class="chip" data-floor="B3">B3</button>
+          <button type="button" class="chip" data-floor="B4">B4</button>
+          <button type="button" class="chip" data-floor="B5">B5</button>
+          <button type="button" class="chip" data-floor="__custom">직접입력</button>
+        </div>
+        <input id="floorCustom" class="text-input custom-input" type="text" inputmode="text"
+               placeholder="예: 지하 6층, 옥상" maxlength="14" autocomplete="off" hidden>
+      </div>
+
+      <div class="field">
+        <label class="label" for="pillarInput">기둥 · 구역 번호</label>
+        <input id="pillarInput" class="text-input pillar-input" type="text" inputmode="text"
+               placeholder="예: C-14, A3" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <p class="hint">기둥에 적힌 번호나 구역 이름을 그대로 적어 주세요.</p>
+      </div>
+
+      <div class="field">
+        <span class="label">빠른 표시 <span class="label-soft">(여러 개 가능)</span></span>
+        <div class="chips" id="tagChips" role="group" aria-label="빠른 위치 표시">
+          <button type="button" class="chip" data-tag="엘리베이터 앞">엘리베이터 앞</button>
+          <button type="button" class="chip" data-tag="무빙워크 옆">무빙워크 옆</button>
+          <button type="button" class="chip" data-tag="입구 근처">입구 근처</button>
+          <button type="button" class="chip" data-tag="출구 근처">출구 근처</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="label" for="memoInput">메모 <span class="label-soft">(선택)</span></label>
+        <input id="memoInput" class="text-input" type="text" placeholder="예: 2번 출구 가까운 자리" maxlength="60" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <span class="label">사진 <span class="label-soft">(2장까지)</span></span>
+        <div class="photo-row" id="photoRow">
+          <div class="photo-list" id="photoList"></div>
+          <div class="photo-add" id="photoAdd">
+            <button type="button" class="photo-btn" id="btnCamera">
+              <span class="photo-btn-icon" aria-hidden="true">📷</span>
+              <span>촬영</span>
+            </button>
+            <button type="button" class="photo-btn" id="btnGallery">
+              <span class="photo-btn-icon" aria-hidden="true">🖼️</span>
+              <span>앨범</span>
+            </button>
+          </div>
+        </div>
+        <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
+        <input id="galleryInput" type="file" accept="image/*" hidden>
+        <p class="hint" id="photoHint">기둥 번호와 출구 표지판을 찍어 두면 나중에 찾기 쉬워요.</p>
+      </div>
+
+      <div class="field">
+        <span class="label">GPS 위치 <span class="label-soft">(야외 주차장)</span></span>
+        <div class="gps-row">
+          <button type="button" class="btn btn-gps" id="btnGps">현재 GPS 위치 잡기</button>
+          <p class="gps-status" id="gpsStatus">아직 저장된 위치가 없어요.</p>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="label">무료주차 시간</span>
+        <div class="chips" id="timerChips" role="group" aria-label="무료주차 시간">
+          <button type="button" class="chip" data-min="0">설정 안 함</button>
+          <button type="button" class="chip" data-min="30">30분</button>
+          <button type="button" class="chip" data-min="60">1시간</button>
+          <button type="button" class="chip" data-min="120">2시간</button>
+          <button type="button" class="chip" data-min="180">3시간</button>
+          <button type="button" class="chip" data-min="__custom">직접입력</button>
+        </div>
+        <input id="timerCustom" class="text-input custom-input" type="number" inputmode="numeric"
+               placeholder="무료주차 시간(분) 직접 입력" min="5" max="1440" step="5" hidden>
+      </div>
+
+      <p class="form-error" id="formError" role="alert" hidden></p>
+
+      <button type="button" class="btn btn-primary btn-save" id="btnSave">내 차 위치 저장</button>
+      <button type="button" class="btn btn-ghost" id="btnCancel" hidden>취소</button>
+    </section>
+
+    <!-- 최근 주차 기록 -->
+    <section id="historyCard" class="card history-card">
+      <div class="card-head">
+        <h2>최근 주차 기록</h2>
+        <span class="count-pill" id="historyCount">0</span>
+      </div>
+      <ul class="history-list" id="historyList"></ul>
+      <p class="empty-note" id="historyEmpty">아직 기록이 없어요. 첫 위치를 저장해 보세요.</p>
+    </section>
+
+    <footer class="foot">
+      <p class="foot-line"><strong>Parking Spot Saver</strong> <span id="versionLabel">v1.0.0</span></p>
+      <p class="foot-line">
+        <a href="https://mega808-del.github.io/cozypick-privacy/" target="_blank" rel="noopener">개인정보처리방침</a>
+        <span class="dot">·</span>
+        <a href="mailto:mega70707@gmail.com">mega70707@gmail.com</a>
+      </p>
+      <p class="foot-fine">사진과 기록은 이 기기 안에만 저장되고 서버로 보내지 않아요.</p>
+    </footer>
+  </main>
+</div>
+
+<!-- 사진 크게 보기 -->
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-label="사진 크게 보기" hidden>
+  <div class="modal-backdrop" id="modalBackdrop"></div>
+  <div class="modal-body">
+    <img id="modalImg" alt="주차 위치 사진 크게 보기">
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" id="btnModalClose">닫기</button>
+      <button type="button" class="btn btn-danger" id="btnPhotoDelete">사진 삭제</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden>
+  <span id="toastText"></span>
+  <button type="button" id="toastAction" hidden>실행취소</button>
+</div>
+
+<script src="./app.js"></script>
+</body>
+</html>

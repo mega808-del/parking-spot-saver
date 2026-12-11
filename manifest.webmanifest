@@ -1,0 +1,21 @@
+{
+  "name": "주차 위치 저장 · Parking Spot Saver",
+  "short_name": "주차 위치",
+  "description": "주차한 층과 기둥을 1초 만에 기록하고, 사진·GPS·무료주차 타이머까지 한 화면에서 확인하는 주차 위치 앱",
+  "lang": "ko",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "id": "/parking-spot-saver/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait",
+  "background_color": "#EAEEF6",
+  "theme_color": "#0E1B3A",
+  "categories": ["navigation", "productivity", "utilities"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

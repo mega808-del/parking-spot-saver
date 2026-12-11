@@ -1,0 +1,8 @@
+# 테스트가 만드는 임시 파일
+test/_assets/
+test/__pycache__/
+
+# OS
+.DS_Store
+Thumbs.db
+tools/__pycache__/
