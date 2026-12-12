@@ -8,7 +8,12 @@
   var PHOTO_LS_KEY = 'pss.photos.v1';
   var MAX_PHOTOS = 2;
   var MAX_HISTORY = 20;
-  var VERSION = 'v1.2.2';
+  var VERSION = 'v1.3.0';
+
+  /* 위치 이름(역지오코딩) · 지도 고르기 */
+  var NOMINATIM_URL = 'https://nominatim.openstreetmap.org/reverse';
+  var TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  var FALLBACK_CENTER = { lat: 35.1466, lng: 126.9012 };   /* 광주 */
 
   var state = { active: null, history: [] };
   var editingId = null;          // 수정 중인 active id (null이면 새 기록)
@@ -25,6 +30,10 @@
   var photoURLs = [];
   var tickHandle = null;
   var activePhotoIndex = 0;
+  var placeToken = 0;            /* 늦게 온 위치 이름 응답을 버리기 위한 토큰 */
+  var placeCache = {};           /* 'lat,lng' → {placeName, address} */
+  var geocodeLastAt = 0;         /* Nominatim 1초 1회 제한 */
+  var mapState = { map: null, marker: null, pick: null, resolved: null, token: 0, geoBusy: false };
 
   /* 빈 상태 배너 그림: 아이콘과 같은 차량 실루엣 */
   var BANNER_ART =
@@ -250,6 +259,187 @@
   }
   function hideToast() { el.toast.hidden = true; }
 
+  /* ───────────────── 위치 이름 찾기 (역지오코딩) ───────────────── */
+  function roundCoord(v) { return Math.round(Number(v) * 1e5) / 1e5; }
+
+  /* 짧은 타임아웃이 있는 JSON 요청. 실패·지연은 null로 돌려준다. */
+  function fetchJson(url, ms, init) {
+    return new Promise(function (resolve, reject) {
+      var ctrl = null;
+      try { if (typeof AbortController !== 'undefined') ctrl = new AbortController(); } catch (e) { ctrl = null; }
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+        reject(new Error('시간 초과'));
+      }, ms);
+      var opts = init || {};
+      if (ctrl) opts.signal = ctrl.signal;
+      fetch(url, opts).then(function (res) {
+        if (!res || !res.ok) throw new Error('응답 ' + (res ? res.status : '없음'));
+        return res.json();
+      }).then(function (data) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(data);
+      }).catch(function (err) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+  }
+
+  function pickPart(obj, keys) {
+    if (!obj) return '';
+    for (var i = 0; i < keys.length; i++) {
+      var v = obj[keys[i]];
+      if (v && typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return '';
+  }
+
+  var POI_KEYS = ['building', 'amenity', 'shop', 'tourism', 'office', 'leisure', 'historic',
+                  'healthcare', 'school', 'university', 'retail', 'industrial', 'craft',
+                  'club', 'man_made', 'public_transport', 'railway', 'aeroway', 'parking'];
+
+  /* Nominatim 응답 → {poi, dong, road, placeName, address} */
+  function parseNominatim(data) {
+    var addr = (data && data.address) || {};
+    var road = pickPart(addr, ['road', 'pedestrian', 'footway', 'cycleway', 'path', 'residential']);
+    var dong = pickPart(addr, ['neighbourhood', 'suburb', 'quarter', 'village', 'town',
+                               'city_district', 'borough', 'hamlet']);
+    var poi = pickPart(data, ['name']) || pickPart(addr, POI_KEYS);
+    if (poi && (poi === road || poi === dong)) poi = '';
+    return {
+      poi: poi,
+      dong: dong,
+      road: road,
+      placeName: buildPlaceLabel(poi, dong, road, ''),
+      address: buildAddressText(addr, data && data.display_name)
+    };
+  }
+
+  /* '건물/장소명 · 동네' 또는 '동네 · 도로명' */
+  function buildPlaceLabel(poi, dong, road, fallback) {
+    if (poi && dong && poi !== dong) return poi + ' · ' + dong;
+    if (poi) return poi;
+    if (dong && road && dong !== road) return dong + ' · ' + road;
+    if (dong) return dong;
+    if (road) return road;
+    return fallback || '';
+  }
+
+  function buildAddressText(addr, displayName) {
+    var parts = [];
+    var province = pickPart(addr, ['province', 'state', 'region']);
+    var city = pickPart(addr, ['city', 'town', 'municipality']);
+    /* '전남광주통합특별시' + '광주'처럼 겹치면 짧은 쪽을 버린다 */
+    if (province && city && (province.indexOf(city) >= 0 || city.indexOf(province) >= 0)) city = '';
+    [province, city,
+     pickPart(addr, ['city_district', 'borough', 'county', 'district']),
+     pickPart(addr, ['road', 'pedestrian', 'footway', 'residential'])
+    ].forEach(function (p) {
+      if (p && parts.indexOf(p) < 0) parts.push(p);
+    });
+    var line = parts.join(' ');
+    var num = pickPart(addr, ['house_number']);
+    if (num) line = (line ? line + ' ' : '') + num;
+    if (!line && displayName) line = String(displayName).split(',').slice(0, 3).join(' ').trim();
+    return line.slice(0, 90);
+  }
+
+  /* 좌표 → {placeName, address} (실패하면 null). Nominatim 예절상 1초에 한 번만 부른다. */
+  function resolvePlace(lat, lng) {
+    var key = roundCoord(lat) + ',' + roundCoord(lng);
+    if (placeCache[key]) return Promise.resolve(placeCache[key]);
+    var wait = Math.max(0, 1100 - (Date.now() - geocodeLastAt));
+    return new Promise(function (resolve) { setTimeout(resolve, wait); }).then(function () {
+      geocodeLastAt = Date.now();
+      var url = NOMINATIM_URL + '?format=jsonv2&lat=' + lat + '&lon=' + lng +
+                '&zoom=18&addressdetails=1&accept-language=ko';
+      return fetchJson(url, 7000);
+    }).then(function (data) {
+      var base = parseNominatim(data);
+      return base;
+    }).then(function (result) {
+      if (result && result.placeName) placeCache[key] = result;
+      return result && result.placeName ? result : null;
+    }).catch(function () { return null; });
+  }
+
+  function accuracyText(gps) {
+    if (!gps) return '';
+    if (gps.acc > 0) return '정확도 ±' + gps.acc + 'm';
+    return gps.source === 'map' ? '지도에서 고른 위치' : '정확도 확인 안 됨';
+  }
+
+  /* GPS/지도로 담은 좌표에 이름을 붙이고 화면에 보여 준다 */
+  function lookupAndApplyPlace(gps) {
+    if (!gps) return;
+    var token = ++placeToken;
+    resolvePlace(gps.lat, gps.lng).then(function (result) {
+      if (draft.gps === gps && token === placeToken) {
+        if (result && !gps.placeEdited) {
+          gps.placeName = result.placeName;
+          gps.address = result.address || '';
+        }
+        renderPlaceBox();
+        setGpsStatus(result && result.placeName
+          ? '✓ ' + result.placeName + ' · ' + accuracyText(gps)
+          : '✓ GPS 저장됨 · ' + accuracyText(gps) + ' · 위치 이름은 못 찾았어요', 'ok');
+        return;
+      }
+      if (!result || gps.placeEdited) return;
+      /* 이름을 찾는 사이에 저장이 끝났어도, 같은 좌표의 기록에는 이름을 붙여 준다 */
+      var active = state.active;
+      if (active && active.gps && !active.gps.placeName &&
+          Math.abs(active.gps.lat - gps.lat) < 1e-6 && Math.abs(active.gps.lng - gps.lng) < 1e-6) {
+        active.gps.placeName = result.placeName;
+        active.gps.address = result.address || '';
+        persist();
+        renderHero();
+      }
+    });
+  }
+
+  function renderPlaceBox() {
+    var gps = draft.gps;
+    if (!gps || (!gps.placeName && !gps.address)) {
+      el.placeBox.hidden = true;
+      el.placeNameInput.hidden = true;
+      return;
+    }
+    el.placeBox.hidden = false;
+    el.placeName.textContent = gps.placeName || '위치 이름 없음';
+    el.placeAddr.textContent = (gps.address || '') +
+      (gps.address ? ' · ' : '') + accuracyText(gps);
+    if (el.placeNameInput.hidden) el.placeNameInput.value = gps.placeName || '';
+  }
+
+  function togglePlaceEdit() {
+    if (!draft.gps) return;
+    if (el.placeNameInput.hidden) {
+      el.placeNameInput.hidden = false;
+      el.placeNameInput.value = draft.gps.placeName || '';
+      el.placeNameInput.focus();
+    } else {
+      el.placeNameInput.hidden = true;
+      el.btnPlaceEdit.focus();
+    }
+  }
+
+  function onPlaceNameInput() {
+    if (!draft.gps) return;
+    var v = String(el.placeNameInput.value || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    draft.gps.placeName = v;
+    draft.gps.placeEdited = true;
+    el.placeName.textContent = v || '위치 이름 없음';
+  }
+
   /* ───────────────────────── 초기화 ───────────────────────── */
   function init() {
     el.hero = $('hero');
@@ -270,6 +460,19 @@
     el.gpsStatus = $('gpsStatus');
     el.btnGps = $('btnGps');
     el.gpsLabel = $('gpsLabel');
+    el.btnMapPick = $('btnMapPick');
+    el.placeBox = $('placeBox');
+    el.placeName = $('placeName');
+    el.placeAddr = $('placeAddr');
+    el.btnPlaceEdit = $('btnPlaceEdit');
+    el.placeNameInput = $('placeNameInput');
+    el.mapModal = $('mapModal');
+    el.mapCanvas = $('mapCanvas');
+    el.mapPlace = $('mapPlace');
+    el.mapAddr = $('mapAddr');
+    el.btnMapClose = $('btnMapClose');
+    el.btnMapLocate = $('btnMapLocate');
+    el.btnMapApply = $('btnMapApply');
     el.timerChips = $('timerChips');
     el.timerCustom = $('timerCustom');
     el.formError = $('formError');
@@ -323,8 +526,19 @@
     el.cameraInput.addEventListener('change', function () { onFilesPicked(el.cameraInput); });
     el.galleryInput.addEventListener('change', function () { onFilesPicked(el.galleryInput); });
 
-    /* GPS */
+    /* GPS · 지도 */
     el.btnGps.addEventListener('click', grabGps);
+    el.btnMapPick.addEventListener('click', openMapPick);
+    el.btnPlaceEdit.addEventListener('click', togglePlaceEdit);
+    el.placeNameInput.addEventListener('input', onPlaceNameInput);
+    el.placeNameInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); el.placeNameInput.blur(); }
+    });
+    el.placeNameInput.addEventListener('blur', function () { el.placeNameInput.hidden = true; });
+    el.btnMapClose.addEventListener('click', closeMapPick);
+    $('mapBackdrop').addEventListener('click', closeMapPick);
+    el.btnMapLocate.addEventListener('click', function () { locateForMap(false); });
+    el.btnMapApply.addEventListener('click', applyMapPick);
 
     /* 타이머 칩 */
     el.timerChips.addEventListener('click', function (e) {
@@ -360,7 +574,9 @@
     $('btnModalClose').addEventListener('click', closeModal);
     $('btnPhotoDelete').addEventListener('click', deleteActivePhoto);
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') closeModal();
+      if (e.key !== 'Escape') return;
+      if (!el.mapModal.hidden) { closeMapPick(); return; }
+      closeModal();
     });
 
     loadState();
@@ -434,6 +650,7 @@
   function clearError() { el.formError.hidden = true; }
 
   function resetForm() {
+    placeToken++;
     draft = { floor: null, tags: [], files: [], keepPhotoIds: [], gps: null, freeMinutes: null };
     el.pillarInput.value = '';
     el.memoInput.value = '';
@@ -443,6 +660,9 @@
     el.timerCustom.hidden = true;
     el.cameraInput.value = '';
     el.galleryInput.value = '';
+    el.placeNameInput.value = '';
+    el.placeNameInput.hidden = true;
+    el.placeBox.hidden = true;
     el.gpsStatus.textContent = '기둥 번호나 출구 사진을 최대 2장까지 담을 수 있어요. 안 찍어도 저장돼요.';
     el.gpsStatus.className = 'gps-status';
     el.btnGps.disabled = false;
@@ -539,9 +759,12 @@
         lat: Math.round(c.latitude * 1e6) / 1e6,
         lng: Math.round(c.longitude * 1e6) / 1e6,
         acc: Math.round(c.accuracy || 0),
-        at: Date.now()
+        at: Date.now(),
+        source: 'gps'
       };
-      setGpsStatus('✓ GPS 저장됨 · 정확도 ±' + draft.gps.acc + 'm', 'ok');
+      setGpsStatus('✓ GPS 저장됨 · ' + accuracyText(draft.gps) + ' · 위치 이름 찾는 중…', 'ok');
+      renderPlaceBox();
+      lookupAndApplyPlace(draft.gps);
     }, function (err) {
       clearTimeout(timer); finish();
       var msg = '위치를 가져오지 못했어요. ';
@@ -555,6 +778,148 @@
   function setGpsStatus(text, cls) {
     el.gpsStatus.textContent = text;
     el.gpsStatus.className = 'gps-status' + (cls ? ' ' + cls : '');
+  }
+
+  /* ───────────────── 지도에서 위치 고르기 (Leaflet) ───────────────── */
+  function pinIcon() {
+    return L.divIcon({
+      className: 'pss-pin',
+      html: '<span class="pss-pin-dot"></span>',
+      iconSize: [26, 26],
+      iconAnchor: [13, 13]
+    });
+  }
+
+  function openMapPick() {
+    if (!window.L) {
+      toast('지도를 불러오지 못했어요. GPS 위치 잡기를 써 주세요.');
+      return;
+    }
+    var start = draft.gps;
+    var center = start
+      ? [start.lat, start.lng]
+      : [FALLBACK_CENTER.lat, FALLBACK_CENTER.lng];
+    el.mapModal.hidden = false;
+    document.body.classList.add('map-open');
+    ensureMap(center);
+    if (start && start.lat != null) setMapPick(start.lat, start.lng, false);
+    else locateForMap(true);
+  }
+
+  function closeMapPick() {
+    el.mapModal.hidden = true;
+    document.body.classList.remove('map-open');
+    mapState.token++;
+    mapState.resolved = null;
+  }
+
+  function ensureMap(center) {
+    if (!mapState.map) {
+      mapState.map = L.map('mapCanvas', { zoomControl: true, attributionControl: true })
+        .setView(center, 17);
+      L.tileLayer(TILE_URL, {
+        maxZoom: 19,
+        minZoom: 11,
+        attribution: '지도 © OpenStreetMap'
+      }).addTo(mapState.map);
+      mapState.marker = L.marker(center, { draggable: true, icon: pinIcon() }).addTo(mapState.map);
+      mapState.map.on('click', function (e) {
+        setMapPick(e.latlng.lat, e.latlng.lng, true);
+      });
+      mapState.marker.on('dragend', function () {
+        var p = mapState.marker.getLatLng();
+        setMapPick(p.lat, p.lng, false);
+      });
+    } else {
+      mapState.map.setView(center, mapState.map.getZoom() || 17);
+      if (mapState.marker) mapState.marker.setLatLng(center);
+    }
+    setTimeout(function () {
+      if (mapState.map) mapState.map.invalidateSize();
+    }, 80);
+  }
+
+  function locateForMap(initial) {
+    if (!navigator.geolocation) {
+      if (!initial) toast('이 브라우저에서는 GPS를 쓸 수 없어요.');
+      return;
+    }
+    if (mapState.geoBusy) return;
+    mapState.geoBusy = true;
+    el.btnMapLocate.disabled = true;
+    el.btnMapLocate.textContent = '찾는 중…';
+    var done = function () {
+      mapState.geoBusy = false;
+      el.btnMapLocate.disabled = false;
+      el.btnMapLocate.textContent = '현재 위치로';
+    };
+    navigator.geolocation.getCurrentPosition(function (pos) {
+      done();
+      if (!mapState.map) return;
+      var c = pos.coords;
+      mapState.map.setView([c.latitude, c.longitude], 18);
+      setMapPick(c.latitude, c.longitude, false);
+      if (!initial) toast('현재 위치로 이동했어요');
+    }, function () {
+      done();
+      if (!initial) toast('현재 위치를 가져오지 못했어요. 지도를 직접 눌러 주세요.');
+      else if (!mapState.pick) setMapPick(FALLBACK_CENTER.lat, FALLBACK_CENTER.lng, false);
+    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+  }
+
+  function setMapPick(lat, lng, panTo) {
+    var flat = Math.round(Number(lat) * 1e6) / 1e6;
+    var flng = Math.round(Number(lng) * 1e6) / 1e6;
+    mapState.pick = { lat: flat, lng: flng };
+    if (panTo) {
+      if (mapState.marker) mapState.marker.setLatLng([flat, flng]);
+      if (mapState.map) mapState.map.panTo([flat, flng], { animate: true });
+    }
+    mapState.resolved = null;
+    el.mapPlace.textContent = '위치 이름 찾는 중…';
+    el.mapAddr.textContent = '좌표 ' + flat.toFixed(5) + ', ' + flng.toFixed(5);
+    var token = ++mapState.token;
+    clearTimeout(mapState._t);
+    mapState._t = setTimeout(function () {
+      resolvePlace(flat, flng).then(function (result) {
+        if (token !== mapState.token) return;
+        if (!result || !result.placeName) {
+          mapState.resolved = null;
+          el.mapPlace.textContent = '위치 이름을 못 찾았어요';
+          el.mapAddr.textContent = '좌표 ' + flat.toFixed(5) + ', ' + flng.toFixed(5) + ' 로 저장할 수 있어요';
+          return;
+        }
+        mapState.resolved = result;
+        el.mapPlace.textContent = '📍 ' + result.placeName;
+        el.mapAddr.textContent = (result.address ? result.address + ' · ' : '') +
+          '좌표 ' + flat.toFixed(5) + ', ' + flng.toFixed(5);
+      });
+    }, 300);
+  }
+
+  function applyMapPick() {
+    var p = mapState.pick;
+    if (!p) { toast('지도에서 주차한 자리를 먼저 눌러 주세요.'); return; }
+    var resolved = mapState.resolved;
+    var prev = draft.gps;
+    var same = prev && Math.abs(prev.lat - p.lat) < 1e-5 && Math.abs(prev.lng - p.lng) < 1e-5;
+    draft.gps = {
+      lat: p.lat,
+      lng: p.lng,
+      acc: same && prev.acc ? prev.acc : 0,
+      at: Date.now(),
+      source: 'map',
+      placeName: resolved ? resolved.placeName : (prev ? prev.placeName || '' : ''),
+      address: resolved ? (resolved.address || '') : (prev ? prev.address || '' : '')
+    };
+    placeToken++;   /* GPS 버튼으로 걸어 둔 늦은 응답은 버린다 */
+    closeMapPick();
+    renderPlaceBox();
+    setGpsStatus('✓ 지도에서 위치를 정했어요 · ' + accuracyText(draft.gps), 'ok');
+    if (!resolved) lookupAndApplyPlace(draft.gps);
+    toast('지도에서 고른 위치를 담았어요');
+    var saveBtn = el.btnSave;
+    if (saveBtn && !el.formCard.hidden) saveBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
   /* ───────────────────────── 저장 / 수정 ───────────────────────── */
@@ -705,13 +1070,19 @@
       el.timerCustom.hidden = true;
       el.timerCustom.value = '';
     }
-    if (s.gps) setGpsStatus('GPS 저장됨 · 정확도 ±' + (s.gps.acc || 0) + 'm', 'ok');
-    else setGpsStatus('아직 저장된 위치가 없어요.', '');
+    if (s.gps) {
+      setGpsStatus('✓ GPS 저장됨 · ' + accuracyText(s.gps), 'ok');
+      renderPlaceBox();
+    } else {
+      setGpsStatus('아직 저장된 위치가 없어요.', '');
+      el.placeBox.hidden = true;
+    }
     el.formCard.hidden = false;
     el.formTitle.textContent = '주차 자리 수정';
     el.btnSave.textContent = '수정 완료';
     el.formClose.hidden = false;
     el.btnCancel.hidden = false;
+    el.placeNameInput.hidden = true;
     syncFloorChips(); syncTagChips(); syncTimerChips();
     renderFormPhotos();
     el.formCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -850,6 +1221,7 @@
     el.hero.innerHTML =
       '<p class="hero-tagline"><span class="live-dot" aria-hidden="true"></span>현재 내 차 위치</p>' +
       placeHtml +
+      heroPlaceNameHtml(s) +
       '<p class="hero-sub"><strong id="heroElapsed">' + esc(fmtElapsed(Date.now() - s.parkedAt)) + '</strong>' +
         ' 주차 · ' + esc(fmtWhen(s.parkedAt)) + '</p>' +
       (tagsHtml ? '<div class="hero-tags">' + tagsHtml + '</div>' : '') +
@@ -871,6 +1243,15 @@
     renderHeroPhotos(s);
     tick();
     tickElapsed();
+  }
+
+  /* 저장된 위치 이름: 사진·GPS로만 저장했을 때도 어디였는지 바로 보여 준다 */
+  function heroPlaceNameHtml(s) {
+    var gps = s.gps;
+    if (!gps) return '';
+    var label = gps.placeName || '';
+    if (!label) return '';
+    return '<p class="hero-place-name" id="heroPlaceName">📍 ' + esc(label) + '</p>';
   }
 
   function mapRowHtml(gps) {
@@ -917,11 +1298,22 @@
         lat: Math.round(c.latitude * 1e6) / 1e6,
         lng: Math.round(c.longitude * 1e6) / 1e6,
         acc: Math.round(c.accuracy || 0),
-        at: Date.now()
+        at: Date.now(),
+        source: 'gps'
       };
       persist();
       render();
       toast('GPS 위치를 저장했어요');
+      var saved = state.active.gps;
+      var token = ++placeToken;
+      resolvePlace(saved.lat, saved.lng).then(function (result) {
+        if (token !== placeToken || !state.active || state.active.gps !== saved) return;
+        if (!result || !result.placeName) return;
+        saved.placeName = result.placeName;
+        saved.address = result.address || '';
+        persist();
+        renderHero();
+      });
     }, function () {
       if (btn) { btn.disabled = false; btn.textContent = 'GPS 잡기'; }
       toast('위치를 가져오지 못했어요. 잠시 후 다시 시도해 주세요.');
@@ -1026,6 +1418,8 @@
     if (s.pillar) lines.push('기둥·구역: ' + s.pillar);
     if (!s.floor && !s.pillar) lines.push('자리: ' + spotLabel(s));
     lines.push('주차: ' + fmtWhen(s.parkedAt) + ' (' + fmtElapsed(Date.now() - s.parkedAt) + ')');
+    if (s.gps && s.gps.placeName) lines.push('위치: ' + s.gps.placeName);
+    else if (s.gps && s.gps.address) lines.push('위치: ' + s.gps.address);
     if (s.tags && s.tags.length) lines.push('표시: ' + s.tags.join(', '));
     if (s.memo) lines.push('메모: ' + s.memo);
     if (s.freeMinutes) {
@@ -1190,6 +1584,7 @@
             : '<span class="history-pillar history-pillar-solo">' + esc(spotLabel(h)) + '</span>') +
           '<span class="history-when">' + esc(fmtWhen(h.parkedAt)) + '</span>' +
         '</div>' +
+        (h.gps && h.gps.placeName ? '<p class="history-place">📍 ' + esc(h.gps.placeName) + '</p>' : '') +
         (meta.length ? '<p class="history-meta">' + esc(meta.join(' · ')) + '</p>' : '') +
         '<div class="history-actions">' +
           '<button type="button" class="btn btn-reuse" data-act="reuse">여기 다시 주차</button>' +

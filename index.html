@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>주차 위치 저장 · Parking Spot Saver</title>
-<meta name="description" content="주차하자마자 사진·GPS·층만 담아 1초 만에 저장하고, 사진·지도·무료주차 타이머로 내 차를 찾는 주차 위치 앱입니다.">
+<meta name="description" content="주차하자마자 사진·GPS·층만 담아 1초 만에 저장하고, 위치 이름과 지도·무료주차 타이머로 내 차를 찾는 주차 위치 앱입니다.">
 <meta name="theme-color" content="#0E1B3A">
 <meta name="color-scheme" content="light">
 <link rel="manifest" href="./manifest.webmanifest">
@@ -15,7 +15,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="주차 위치">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="stylesheet" href="./app.css?v=1.2.2">
+<link rel="stylesheet" href="./vendor/leaflet.css">
+<link rel="stylesheet" href="./app.css?v=1.3.0">
 </head>
 <body>
 <div class="app">
@@ -54,8 +55,22 @@
             <span class="cap-label" id="gpsLabel">GPS 위치 잡기</span>
           </button>
         </div>
+        <button type="button" class="map-open-btn" id="btnMapPick">
+          <span class="cap-icon" aria-hidden="true">🗺️</span>
+          <span class="cap-label">지도에서 위치 고르기</span>
+        </button>
         <div class="capture-status" id="captureStatus">
           <div class="photo-list" id="photoList"></div>
+          <div class="place-box" id="placeBox" hidden>
+            <div class="place-head">
+              <span class="place-pin" aria-hidden="true">📍</span>
+              <p class="place-name" id="placeName"></p>
+              <button type="button" class="place-edit" id="btnPlaceEdit">이름 고치기</button>
+            </div>
+            <p class="place-addr" id="placeAddr"></p>
+            <input id="placeNameInput" class="text-input place-input" type="text"
+                   placeholder="예: 롯데마트 지하 2층" maxlength="40" autocomplete="off" hidden>
+          </div>
           <p class="gps-status" id="gpsStatus">기둥 번호나 출구 사진을 최대 2장까지 담을 수 있어요. 안 찍어도 저장돼요.</p>
         </div>
         <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
@@ -135,13 +150,13 @@
     </section>
 
     <footer class="foot">
-      <p class="foot-line"><strong>Parking Spot Saver</strong> <span id="versionLabel">v1.2.2</span></p>
+      <p class="foot-line"><strong>Parking Spot Saver</strong> <span id="versionLabel">v1.3.0</span></p>
       <p class="foot-line">
         <a href="https://mega808-del.github.io/cozypick-privacy/" target="_blank" rel="noopener">개인정보처리방침</a>
         <span class="dot">·</span>
         <a href="mailto:mega70707@gmail.com">mega70707@gmail.com</a>
       </p>
-      <p class="foot-fine">사진과 기록은 이 기기 안에만 저장되고 서버로 보내지 않아요.</p>
+      <p class="foot-fine">사진과 기록은 이 기기 안에만 저장되고 서버로 보내지 않아요. 위치 이름을 찾을 때만 좌표가 OpenStreetMap에 전달돼요.</p>
     </footer>
   </main>
 </div>
@@ -158,11 +173,32 @@
   </div>
 </div>
 
+<!-- 지도에서 위치 고르기 -->
+<div class="modal map-modal" id="mapModal" role="dialog" aria-modal="true" aria-label="지도에서 주차 위치 고르기" hidden>
+  <div class="modal-backdrop" id="mapBackdrop"></div>
+  <div class="map-sheet">
+    <div class="map-sheet-head">
+      <h2>지도에서 위치 고르기</h2>
+      <button type="button" class="map-x" id="btnMapClose" aria-label="지도 닫기">✕</button>
+    </div>
+    <div class="map-canvas" id="mapCanvas"></div>
+    <div class="map-picked">
+      <p class="map-place" id="mapPlace">지도에서 주차한 자리를 눌러 주세요</p>
+      <p class="map-addr" id="mapAddr"></p>
+    </div>
+    <div class="map-actions">
+      <button type="button" class="btn btn-locate" id="btnMapLocate">현재 위치로</button>
+      <button type="button" class="btn btn-apply" id="btnMapApply">이 위치로 정하기</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite" hidden>
   <span id="toastText"></span>
   <button type="button" id="toastAction" hidden>실행취소</button>
 </div>
 
-<script src="./app.js?v=1.2.2"></script>
+<script src="./vendor/leaflet.js"></script>
+<script src="./app.js?v=1.3.0"></script>
 </body>
 </html>

@@ -19,14 +19,17 @@
 실행: python3 test/run_checks.py
 """
 import asyncio
+import base64
 import functools
 import http.server
 import io
+import json
 import os
 import socketserver
 import sys
 import threading
 from datetime import datetime, timezone
+from urllib.parse import urlparse, parse_qs
 
 from PIL import Image
 from playwright.async_api import async_playwright
@@ -171,6 +174,87 @@ async def set_state(page, state):
     await page.evaluate("s => localStorage.setItem('pss.v1', JSON.stringify(s))", state)
     await page.reload(wait_until="load")
     await page.wait_for_timeout(220)
+
+
+# ────────── 외부 서비스 모의 응답 (역지오코딩 · 지도 타일) ──────────
+# 검증이 실제 Nominatim·Overpass·타일 서버 상태에 흔들리지 않도록,
+# 모든 컨텍스트가 아래 고정 응답을 받는다. 좌표는 요청에서 그대로 돌려준다.
+NOMINATIM_BODY = {
+    "place_id": 4242,
+    "name": "덕림빌딩",
+    "lat": "35.1466",
+    "lon": "126.9012",
+    "display_name": "덕림빌딩, 월산동, 남구, 광주, 전남광주통합특별시, 대한민국",
+    "address": {
+        "building": "덕림빌딩",
+        "suburb": "월산동",
+        "road": "덕림중앙길",
+        "city_district": "남구",
+        "city": "광주",
+        "state": "전남광주통합특별시",
+        "country": "대한민국",
+        "country_code": "kr",
+    },
+}
+# 건물·시설 이름이 없는 응답: '동네 · 도로명' 형식 검사용
+NOMINATIM_ROAD_BODY = {
+    "place_id": 4243,
+    "name": "덕림중앙길",
+    "lat": "35.1466",
+    "lon": "126.9012",
+    "display_name": "덕림중앙길, 월산동, 남구, 광주, 전남광주통합특별시, 대한민국",
+    "address": {
+        "road": "덕림중앙길",
+        "quarter": "월산동",
+        "suburb": "월산동",
+        "borough": "남구",
+        "city": "광주",
+        "state": "전남광주통합특별시",
+        "country": "대한민국",
+        "country_code": "kr",
+    },
+}
+TILE_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
+EXTERNAL_LOG = []
+
+
+async def _mock_nominatim(route):
+    EXTERNAL_LOG.append("nominatim")
+    await route.fulfill(status=200, content_type="application/json; charset=utf-8",
+                        body=json.dumps(NOMINATIM_BODY, ensure_ascii=False))
+
+
+async def _mock_nominatim_road(route):
+    EXTERNAL_LOG.append("nominatim-road")
+    await route.fulfill(status=200, content_type="application/json; charset=utf-8",
+                        body=json.dumps(NOMINATIM_ROAD_BODY, ensure_ascii=False))
+
+
+async def _mock_tile(route):
+    await route.fulfill(status=200, content_type="image/png", body=TILE_PNG)
+
+
+async def _fail_nominatim(route):
+    EXTERNAL_LOG.append("nominatim-fail")
+    await route.abort()
+
+
+NOMINATIM_HANDLERS = {"poi": _mock_nominatim, "road": _mock_nominatim_road, "fail": _fail_nominatim}
+
+
+async def install_mocks(ctx, mode="poi"):
+    """컨텍스트에 외부 서비스 모의 응답을 붙인다 (mode: poi · road · fail)."""
+    await ctx.route("https://nominatim.openstreetmap.org/**", NOMINATIM_HANDLERS[mode])
+    await ctx.route("https://tile.openstreetmap.org/**", _mock_tile)
+    return ctx
+
+
+async def make_ctx(browser, mocks="poi", **kwargs):
+    ctx = await browser.new_context(**kwargs)
+    await install_mocks(ctx, mocks)
+    return ctx
 
 
 # ────────────────────────────── A. 기본 구조 ──────────────────────────────
@@ -409,7 +493,7 @@ async def suite_D(ctx):
     await page2.close()
 
     # 위치 거부 시 안내
-    bad_ctx = await ctx.browser.new_context(viewport={"width": 360, "height": 800}, locale="ko-KR")
+    bad_ctx = await make_ctx(ctx.browser, viewport={"width": 360, "height": 800}, locale="ko-KR")
     page3 = await new_page(bad_ctx)
     await page3.evaluate("""() => {
         navigator.geolocation.getCurrentPosition = function (ok, err) {
@@ -657,7 +741,7 @@ LAYOUT_JS = """() => {
 async def suite_H(browser):
     now = int(datetime.now().timestamp() * 1000)
     for width in (320, 360, 412):
-        ctx = await browser.new_context(viewport={"width": width, "height": 780},
+        ctx = await make_ctx(browser, viewport={"width": width, "height": 780},
                                         device_scale_factor=2, locale="ko-KR")
         page = await ctx.new_page()
         await page.goto(BASE + "/", wait_until="load")
@@ -711,7 +795,7 @@ async def suite_H(browser):
 
 # ───────────────────────── I. 서비스 워커 ─────────────────────────
 async def suite_I(browser):
-    ctx = await browser.new_context(viewport={"width": 360, "height": 800}, locale="ko-KR")
+    ctx = await make_ctx(browser, viewport={"width": 360, "height": 800}, locale="ko-KR")
     page = await ctx.new_page()
     await page.goto(BASE + "/", wait_until="load")
     ok = await page.evaluate("""() => navigator.serviceWorker.ready
@@ -724,7 +808,8 @@ async def suite_I(browser):
         .then(ks => ks.find(k => k.startsWith('pss-')))
         .then(k => caches.open(k))
         .then(c => c.keys()).then(ks => ks.map(r => new URL(r.url).pathname))""")
-    for need in ("/index.html", "/app.css", "/app.js", "/manifest.webmanifest", "/icons/icon-192.png"):
+    for need in ("/index.html", "/app.css", "/app.js", "/manifest.webmanifest", "/icons/icon-192.png",
+                 "/vendor/leaflet.js", "/vendor/leaflet.css"):
         record(any(p.endswith(need) for p in files), "I3 캐시에 " + need, files)
     await page.wait_for_timeout(400)
     await ctx.set_offline(True)
@@ -744,7 +829,7 @@ async def suite_I(browser):
 async def suite_J(browser):
     now = int(datetime.now().timestamp() * 1000)
     errors = []
-    ctx = await browser.new_context(viewport={"width": 360, "height": 740}, device_scale_factor=2,
+    ctx = await make_ctx(browser, viewport={"width": 360, "height": 740}, device_scale_factor=2,
                                     locale="ko-KR", timezone_id="Asia/Seoul")
     # 이 샌드박스의 fontconfig 기본 글꼴이 세리프라, Android 기본 글꼴(Noto Sans CJK KR)로 고정해
     # 실제 폰 화면과 같은 모습으로 캡처한다. (앱 CSS는 시스템 산세리프 스택을 쓴다)
@@ -762,7 +847,7 @@ async def suite_J(browser):
     page.on("pageerror", lambda e: errors.append("pageerror: %s" % e))
     await page.goto(BASE + "/", wait_until="load")
     await page.wait_for_timeout(400)
-    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v4-home-360.png"), full_page=False)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v5-home-360.png"), full_page=False)
 
     await page.click('#floorChips .chip[data-floor="B2"]')
     await page.fill("#pillarInput", "C-14")
@@ -775,7 +860,7 @@ async def suite_J(browser):
     await page.wait_for_timeout(300)
     await page.click("#btnGps")
     await page.wait_for_timeout(700)
-    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v4-captured-360.png"))
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v5-captured-360.png"))
     await page.click('#timerChips .chip[data-min="120"]')
     await page.click("#btnSave")
     await page.wait_for_timeout(1200)
@@ -784,11 +869,13 @@ async def suite_J(browser):
         s.active.parkedAt = Date.now() - 65 * 60 * 1000;
         s.history = [{ id: 'shot-h1', floor: 'B3', pillar: 'A-7', tags: ['입구 근처'], memo: '어제 점심때',
                        parkedAt: Date.now() - 26 * 60 * 60 * 1000, leftAt: Date.now() - 24 * 60 * 60 * 1000,
-                       photos: [], gps: null, freeMinutes: 60 }];
+                       photos: [], gps: { lat: 35.1466, lng: 126.9012, acc: 0, at: Date.now(),
+                                          source: 'map', placeName: '덕림빌딩 · 월산동', address: '광주광역시 남구 덕림중앙길' },
+                       freeMinutes: 60 }];
         localStorage.setItem('pss.v1', JSON.stringify(s)); }""")
     await page.reload(wait_until="load")
     await page.wait_for_timeout(700)
-    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v4-saved-360.png"), full_page=False)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v5-saved-360.png"), full_page=False)
     await page.screenshot(path=os.path.join(BROWSER_DIR, "pss-saved-full-360.png"), full_page=True)
     record(not errors, "J1 콘솔 오류 없음", errors[:4])
     await ctx.close()
@@ -811,7 +898,7 @@ ABOVE_FOLD = [
 
 
 async def suite_K(browser, photos):
-    ctx = await browser.new_context(viewport={"width": 360, "height": 740}, device_scale_factor=2,
+    ctx = await make_ctx(browser, viewport={"width": 360, "height": 740}, device_scale_factor=2,
                                     locale="ko-KR", permissions=["geolocation"], geolocation=GEO)
     page = await ctx.new_page()
     await page.goto(BASE + "/", wait_until="load")
@@ -911,7 +998,7 @@ SIZES_JS = """() => {
 async def suite_L(browser):
     now = int(datetime.now().timestamp() * 1000)
     for W in (360, 320):
-        ctx = await browser.new_context(viewport={"width": W, "height": 740}, device_scale_factor=2,
+        ctx = await make_ctx(browser, viewport={"width": W, "height": 740}, device_scale_factor=2,
                                         locale="ko-KR")
         page = await ctx.new_page()
         await page.goto(BASE + "/", wait_until="load")
@@ -987,6 +1074,238 @@ async def suite_L(browser):
         await ctx.close()
 
 
+# ────────── M. 위치 이름(역지오코딩) · 지도에서 위치 고르기 (v1.3.0) ──────────
+SHARE_STUB = """
+    window.__shared = null;
+    navigator.share = function (data) { window.__shared = data; return Promise.resolve(); };
+"""
+
+MAP_BOX_JS = """() => {
+  const de = document.documentElement;
+  const sheet = document.querySelector('.map-sheet').getBoundingClientRect();
+  const canvas = document.querySelector('#mapCanvas').getBoundingClientRect();
+  return {overflow: de.scrollWidth - de.clientWidth,
+          vw: window.innerWidth,
+          left: Math.round(sheet.left), right: Math.round(sheet.right),
+          canvasW: Math.round(canvas.width), canvasH: Math.round(canvas.height)};
+}"""
+
+
+async def suite_M(browser):
+    # ── 지도에서 위치 고르기 ──
+    EXTERNAL_LOG.clear()
+    errors = []
+    ctx = await make_ctx(browser, viewport={"width": 360, "height": 740}, device_scale_factor=2,
+                         locale="ko-KR", timezone_id="Asia/Seoul")
+    page = await ctx.new_page()
+    await page.add_init_script(SHARE_STUB)
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: errors.append("pageerror: %s" % e))
+    await page.goto(BASE + "/", wait_until="load")
+    await page.evaluate("() => localStorage.clear()")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(300)
+
+    gps_box = await page.locator("#btnGps").bounding_box()
+    map_box = await page.locator("#btnMapPick").bounding_box()
+    record(bool(map_box) and map_box["y"] >= gps_box["y"] + gps_box["height"] - 1,
+           "M1 지도 버튼이 GPS 버튼 바로 아래", (gps_box, map_box))
+    record(bool(map_box) and map_box["width"] >= 360 * 0.65 and map_box["height"] >= 56,
+           "M1b 지도 버튼 풀폭·큰 높이", map_box)
+    label = await page.inner_text("#btnMapPick")
+    record("🗺️" in label and "지도에서 위치 고르기" in label, "M1c 지도 버튼 라벨", label)
+
+    await page.click("#btnMapPick")
+    await page.wait_for_timeout(1100)
+    record(await page.is_visible("#mapModal"), "M2 지도 모달 열림")
+    record(await page.locator("#mapCanvas.leaflet-container").count() == 1, "M2b Leaflet 지도 초기화")
+    tiles = await page.evaluate("() => document.querySelectorAll('#mapCanvas img.leaflet-tile').length")
+    record(tiles > 0, "M2c 지도 타일 표시", tiles)
+    record(await page.locator("#mapCanvas .pss-pin-dot").count() == 1, "M2d 고른 자리 핀 표시")
+    place = await page.inner_text("#mapPlace")
+    record("덕림빌딩" in place and "월산동" in place, "M3 지도 중심 위치 이름 표시", place)
+    addr = await page.inner_text("#mapAddr")
+    record("전남광주통합특별시" in addr and "남구" in addr and "덕림중앙길" in addr,
+           "M3b 도로명 주소·좌표 표시", addr)
+    record("이 위치로 정하기" in await page.inner_text("#btnMapApply"), "M3c 적용 버튼 라벨")
+    record("현재 위치로" in await page.inner_text("#btnMapLocate"), "M3d 현재 위치로 버튼")
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v5-map-360.png"))
+
+    # 지도를 다른 곳으로 눌러 자리 바꾸기 → 이름도 그 자리 기준으로 다시 찾는다
+    box = await page.locator("#mapCanvas").bounding_box()
+    await page.mouse.click(box["x"] + box["width"] * 0.35, box["y"] + box["height"] * 0.35)
+    await page.wait_for_timeout(1800)
+    record("덕림빌딩" in await page.inner_text("#mapPlace"), "M4 지도 탭 후 위치 이름 갱신",
+           await page.inner_text("#mapPlace"))
+    await page.click("#btnMapApply")
+    await page.wait_for_timeout(500)
+    record(await page.is_hidden("#mapModal"), "M4b 적용 후 지도 닫힘")
+    record(await page.is_visible("#placeBox"), "M4c 적용 후 위치 이름 칸 표시")
+    record("덕림빌딩 · 월산동" in await page.inner_text("#placeName"), "M4d 적용한 이름 표시",
+           await page.inner_text("#placeName"))
+    st_hint = await page.inner_text("#gpsStatus")
+    record("지도에서" in st_hint, "M4e 지도에서 정한 위치 안내", st_hint)
+
+    await page.click("#btnSave")
+    await page.wait_for_timeout(600)
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    gps = st["active"]["gps"]
+    record(gps and gps.get("placeName") == "덕림빌딩 · 월산동", "M5 저장된 기록에 위치 이름", gps)
+    record(gps and gps.get("source") == "map", "M5b 지도에서 고른 위치로 저장", gps)
+    record(gps and (abs(gps["lat"] - 35.1466) > 1e-4 or abs(gps["lng"] - 126.9012) > 1e-4),
+           "M5c 탭한 지점 좌표로 저장(처음 중심과 다름)", gps)
+    hero = await page.inner_text("#hero")
+    record("📍 덕림빌딩 · 월산동" in hero, "M6 히어로 카드에 위치 이름", hero[:120])
+
+    await page.click("#btnShare")
+    await page.wait_for_timeout(400)
+    shared = await page.evaluate("() => window.__shared && window.__shared.text")
+    record(bool(shared) and "위치: 덕림빌딩 · 월산동" in shared, "M7 공유 문구에 위치 이름", shared)
+
+    await page.click("#btnExit")
+    await page.wait_for_timeout(500)
+    item = await page.inner_text(".history-item")
+    record("덕림빌딩 · 월산동" in item, "M8 최근 기록에 위치 이름", item)
+
+    # 지도 닫기 (닫기 버튼 · Escape)
+    await page.click("#btnMapPick")
+    await page.wait_for_timeout(500)
+    record(await page.is_visible("#mapModal"), "M9 지도 다시 열림")
+    await page.click("#btnMapClose")
+    await page.wait_for_timeout(250)
+    record(await page.is_hidden("#mapModal"), "M9b 닫기 버튼으로 지도 닫힘")
+    await page.click("#btnMapPick")
+    await page.wait_for_timeout(350)
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(200)
+    record(await page.is_hidden("#mapModal"), "M9c Escape로 지도 닫힘")
+    record(not errors, "M10 지도 사용 중 콘솔 오류 없음", errors[:4])
+    await ctx.close()
+
+    # ── GPS 위치 잡기 → 이름 자동 표시 · 이름 고치기 ──
+    ctx = await make_ctx(browser, viewport={"width": 360, "height": 740}, device_scale_factor=2,
+                         locale="ko-KR", permissions=["geolocation"], geolocation=GEO)
+    page = await ctx.new_page()
+    await page.goto(BASE + "/", wait_until="load")
+    await page.evaluate("() => localStorage.clear()")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(260)
+    await page.click("#btnGps")
+    await page.wait_for_timeout(1400)
+    status = await page.inner_text("#gpsStatus")
+    record("덕림빌딩" in status, "M11 GPS 위치 이름이 상태 줄에 표시", status)
+    record("정확도 ±12m" in status, "M11b 정확도 함께 표시", status)
+    record(await page.is_visible("#placeBox"), "M11c 위치 이름 칸 표시")
+    record(await page.inner_text("#placeName") == "덕림빌딩 · 월산동", "M11d 이름 표시",
+           await page.inner_text("#placeName"))
+    record("전남광주통합특별시 남구 덕림중앙길" in await page.inner_text("#placeAddr"), "M11e 도로명 주소 표시",
+           await page.inner_text("#placeAddr"))
+    record(EXTERNAL_LOG.count("nominatim") >= 1 and "overpass" not in EXTERNAL_LOG,
+           "M11f 위치 이름은 Nominatim 한 곳에서만 조회", EXTERNAL_LOG)
+
+    # 이름 고치기
+    await page.click("#btnPlaceEdit")
+    await page.wait_for_timeout(200)
+    record(await page.is_visible("#placeNameInput"), "M12 이름 고치기 입력칸")
+    await page.fill("#placeNameInput", "우리 아파트 지하 2층")
+    await page.wait_for_timeout(200)
+    record(await page.inner_text("#placeName") == "우리 아파트 지하 2층", "M12b 고친 이름 즉시 반영",
+           await page.inner_text("#placeName"))
+    await page.keyboard.press("Enter")
+    await page.wait_for_timeout(150)
+    await page.click("#btnSave")
+    await page.wait_for_timeout(600)
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(st["active"]["gps"].get("placeName") == "우리 아파트 지하 2층", "M12c 고친 이름으로 저장",
+           st["active"]["gps"])
+    record("우리 아파트 지하 2층" in await page.inner_text("#hero"), "M12d 히어로에 고친 이름")
+    await ctx.close()
+
+    # ── 역지오코딩 실패 시: 좌표만 저장되고 이름은 안내만 ──
+    ctx = await browser.new_context(viewport={"width": 360, "height": 740}, locale="ko-KR",
+                                    permissions=["geolocation"], geolocation=GEO)
+    await install_mocks(ctx, mode="fail")
+    page = await ctx.new_page()
+    page_errors = []
+    page.on("pageerror", lambda e: page_errors.append(str(e)))
+    await page.goto(BASE + "/", wait_until="load")
+    await page.evaluate("() => localStorage.clear()")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(260)
+    await page.click("#btnGps")
+    await page.wait_for_timeout(1600)
+    status = await page.inner_text("#gpsStatus")
+    record("위치 이름은 못 찾았어요" in status and "정확도" in status, "M13 이름 못 찾아도 GPS 안내 유지", status)
+    record(await page.is_hidden("#placeBox"), "M13b 이름이 없으면 이름 칸 숨김")
+    await page.click("#btnSave")
+    await page.wait_for_timeout(600)
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(bool(st) and st["active"] and st["active"]["gps"] is not None, "M13c 이름 없이도 좌표 저장")
+    record(await page.locator(".map-btn").count() == 3, "M13d 이름 없이도 지도 3개")
+    record(not page_errors, "M13e 이름 조회 실패가 앱 오류로 이어지지 않음", page_errors[:3])
+    await ctx.close()
+
+    # ── 320 / 360 / 412px: 지도 화면 가로 넘침 없음 ──
+    for W in (320, 360, 412):
+        ctx = await make_ctx(browser, viewport={"width": W, "height": 740}, device_scale_factor=2,
+                             locale="ko-KR")
+        page = await ctx.new_page()
+        await page.goto(BASE + "/", wait_until="load")
+        await page.evaluate("() => localStorage.clear()")
+        await page.reload(wait_until="load")
+        await page.wait_for_timeout(240)
+        await page.click("#btnMapPick")
+        await page.wait_for_timeout(900)
+        r = await page.evaluate(MAP_BOX_JS)
+        record(r["overflow"] <= 0, "M14 %dpx 지도 화면 가로 넘침 없음" % W, r["overflow"])
+        record(r["left"] >= -1 and r["right"] <= r["vw"] + 1, "M14b %dpx 지도 시트가 화면 안" % W, r)
+        record(r["canvasW"] >= min(W - 24, 296) and r["canvasH"] >= 160,
+               "M14c %dpx 지도 크기 확보" % W, r)
+        if W == 320:
+            await page.screenshot(path=os.path.join(BROWSER_DIR, "pss-map-320.png"))
+        await ctx.close()
+
+    # ── 320px에 긴 위치 이름을 저장해도 넘치지 않는다 ──
+    now = int(datetime.now().timestamp() * 1000)
+    ctx = await make_ctx(browser, viewport={"width": 320, "height": 740}, device_scale_factor=2,
+                         locale="ko-KR")
+    page = await ctx.new_page()
+    await page.goto(BASE + "/", wait_until="load")
+    await page.evaluate("""s => localStorage.setItem('pss.v1', JSON.stringify(s))""",
+                        {"active": {"id": "mp", "floor": "B2", "pillar": "C-14", "tags": [], "memo": "",
+                                    "parkedAt": now - 120000, "photos": [],
+                                    "gps": {"lat": 35.1466, "lng": 126.9012, "acc": 0, "at": now,
+                                            "source": "map", "placeName": "전남광주통합특별시 남구 월산동 덕림중앙길 대형주차장",
+                                            "address": "광주광역시 남구 월산동 덕림중앙길 123"},
+                                    "freeMinutes": None, "notified": False}, "history": []})
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(350)
+    rl = await page.evaluate(LAYOUT_JS)
+    record(rl["overflow"] <= 0 and not rl["wide"], "M15 320px 긴 위치 이름 넘침 없음",
+           (rl["overflow"], rl["wide"]))
+    await ctx.close()
+
+    # ── 건물·시설 이름이 없는 좌표는 '동네 · 도로명'으로 ──
+    ctx = await make_ctx(browser, mocks="road", viewport={"width": 360, "height": 740},
+                         locale="ko-KR", permissions=["geolocation"], geolocation=GEO)
+    page = await ctx.new_page()
+    await page.goto(BASE + "/", wait_until="load")
+    await page.evaluate("() => localStorage.clear()")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(240)
+    await page.click("#btnGps")
+    await page.wait_for_timeout(1400)
+    name = await page.inner_text("#placeName")
+    record(name == "월산동 · 덕림중앙길", "M16 건물명이 없으면 동네 · 도로명으로 표시", name)
+    addr = await page.inner_text("#placeAddr")
+    record("전남광주통합특별시" in addr and "남구" in addr and "덕림중앙길" in addr,
+           "M16b 도로명 주소 조합", addr)
+    await page.click("#btnSave")
+    await page.wait_for_timeout(500)
+    record("월산동 · 덕림중앙길" in await page.inner_text("#hero"), "M16c 히어로에 동네 · 도로명")
+    await ctx.close()
+
+
 async def main():
     photos = make_assets()
     httpd = serve()
@@ -994,41 +1313,41 @@ async def main():
     async with async_playwright() as p:
         browser = await p.chromium.launch(args=LAUNCH_ARGS)
         print("\n[A] 기본 구조")
-        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2,
+        ctx = await make_ctx(browser, viewport={"width": 360, "height": 800}, device_scale_factor=2,
                                         locale="ko-KR", permissions=["geolocation"], geolocation=GEO)
         ctx.set_default_timeout(12000)
         await suite_A(ctx)
         await ctx.close()
 
         print("\n[B] 기록 · 히어로")
-        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2, locale="ko-KR")
+        ctx = await make_ctx(browser, viewport={"width": 360, "height": 800}, device_scale_factor=2, locale="ko-KR")
         await suite_B(ctx)
         await ctx.close()
 
         print("\n[C] 사진 저장")
-        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2, locale="ko-KR")
+        ctx = await make_ctx(browser, viewport={"width": 360, "height": 800}, device_scale_factor=2, locale="ko-KR")
         await suite_C(ctx, photos)
         await ctx.close()
 
         print("\n[D] GPS · 지도")
-        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2,
+        ctx = await make_ctx(browser, viewport={"width": 360, "height": 800}, device_scale_factor=2,
                                         locale="ko-KR", permissions=["geolocation"], geolocation=GEO)
         await suite_D(ctx)
         await ctx.close()
 
         print("\n[E] 무료주차 타이머")
-        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2, locale="ko-KR")
+        ctx = await make_ctx(browser, viewport={"width": 360, "height": 800}, device_scale_factor=2, locale="ko-KR")
         await suite_E(ctx)
         await ctx.close()
 
         print("\n[F] 공유")
-        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2,
+        ctx = await make_ctx(browser, viewport={"width": 360, "height": 800}, device_scale_factor=2,
                                         locale="ko-KR", permissions=["geolocation"], geolocation=GEO)
         await suite_F(ctx)
         await ctx.close()
 
         print("\n[G] 출차 · 최근 기록")
-        ctx = await browser.new_context(viewport={"width": 360, "height": 800}, device_scale_factor=2, locale="ko-KR")
+        ctx = await make_ctx(browser, viewport={"width": 360, "height": 800}, device_scale_factor=2, locale="ko-KR")
         await suite_G(ctx)
         await ctx.close()
 
@@ -1046,6 +1365,9 @@ async def main():
 
         print("\n[L] 버튼 확대 · 위→아래 세로 배치 (v1.2.0)")
         await suite_L(browser)
+
+        print("\n[M] 위치 이름 · 지도에서 고르기 (v1.3.0)")
+        await suite_M(browser)
 
         await browser.close()
     httpd.shutdown()

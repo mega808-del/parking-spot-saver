@@ -1,10 +1,14 @@
 /* Parking Spot Saver 서비스 워커: 오프라인 실행 + 홈 화면 설치 */
-var CACHE = 'pss-v5';
+var CACHE = 'pss-v6';
 var ASSETS = [
   './',
   './index.html',
   './app.css',
   './app.js',
+  './vendor/leaflet.js',
+  './vendor/leaflet.css',
+  './vendor/images/marker-icon.png',
+  './vendor/images/layers.png',
   './manifest.webmanifest',
   './icons/icon.svg',
   './icons/icon-192.png',
@@ -41,6 +45,8 @@ self.addEventListener('fetch', function (event) {
   var url;
   try { url = new URL(req.url); } catch (e) { return; }
   if (url.origin !== self.location.origin) return;
+
+  /* 지도 타일·역지오코딩 응답은 캐시하지 않는다 (항상 네트워크) */
 
   /* 페이지는 최신 HTML 우선, 오프라인이면 캐시 */
   if (req.mode === 'navigate') {
