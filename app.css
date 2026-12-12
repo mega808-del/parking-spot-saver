@@ -61,7 +61,7 @@ button{cursor:pointer;}
   display:flex;
   align-items:center;
   gap:11px;
-  padding:4px 2px 14px;
+  padding:2px 2px 11px;
 }
 .brand-mark{
   flex:none;
@@ -104,34 +104,45 @@ button{cursor:pointer;}
   position:relative;
   overflow:hidden;
 }
+/* 저장된 위치가 없을 때: 화면을 잡아먹지 않는 한 줄 배너 */
 .hero.is-empty{
   background:var(--surface);
   color:var(--ink);
   box-shadow:var(--shadow);
   border:1.5px dashed #B9C6DE;
-  text-align:center;
-  padding:24px 18px 22px;
+  padding:10px 12px;
+  margin-bottom:11px;
+  display:flex;
+  align-items:center;
+  gap:10px;
 }
-.hero-empty-art{
-  width:88px;height:88px;margin:0 auto 10px;
-  border-radius:26px;
+.banner-badge{
+  flex:none;
+  width:34px;height:34px;
+  border-radius:11px;
   background:var(--brand-soft);
   display:flex;align-items:center;justify-content:center;
-  font-size:44px;
-  line-height:1;
 }
-.hero-empty-title{
-  margin:0 0 6px;
-  font-size:22px;
-  font-weight:900;
-  letter-spacing:-0.025em;
-}
-.hero-empty-text{
+.banner-badge svg{display:block;}
+.banner-title{
   margin:0;
   font-size:16px;
-  font-weight:600;
+  font-weight:900;
+  letter-spacing:-0.025em;
+  line-height:1.2;
+}
+.banner-sub{
+  margin:2px 0 0;
+  font-size:13.5px;
+  font-weight:700;
   color:var(--ink-2);
+  line-height:1.25;
   word-break:keep-all;
+}
+.hero-floor-solo{
+  font-size:clamp(21px,6.2vw,26px);
+  font-weight:900;
+  letter-spacing:-0.03em;
 }
 
 .hero-tagline{
@@ -382,11 +393,11 @@ button{cursor:pointer;}
   align-items:center;
   justify-content:space-between;
   gap:10px;
-  margin-bottom:13px;
+  margin-bottom:11px;
 }
 .card-head h2{
   margin:0;
-  font-size:20px;
+  font-size:19px;
   font-weight:900;
   letter-spacing:-0.03em;
 }
@@ -415,7 +426,8 @@ button{cursor:pointer;}
   text-underline-offset:3px;
 }
 
-.field{margin-bottom:17px;}
+.field{margin-bottom:15px;}
+.field-last{margin-bottom:2px;}
 .label{
   display:block;
   font-size:15.5px;
@@ -478,8 +490,89 @@ button{cursor:pointer;}
   word-break:keep-all;
 }
 
+/* ── STEP 1: 첫 화면 촬영 · 앨범 · GPS 패널 ───── */
+.capture-panel{
+  background:linear-gradient(180deg,#F4F8FF,#E9F0FF);
+  border:1.5px solid #C6D5F7;
+  border-radius:var(--radius);
+  padding:10px 10px 9px;
+  margin-bottom:16px;
+}
+.capture-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin:0 2px 8px;
+}
+.capture-head b{
+  font-size:15.5px;
+  font-weight:900;
+  letter-spacing:-0.02em;
+  color:#12309E;
+}
+.capture-head span{
+  flex:none;
+  padding:3px 9px;
+  border-radius:999px;
+  background:#DCE6FF;
+  color:#31488F;
+  font-size:12.5px;
+  font-weight:800;
+}
+.capture-bar{
+  display:grid;
+  grid-template-columns:1.3fr 1fr 1fr;
+  gap:8px;
+}
+.cap-btn{
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:3px;
+  min-height:74px;
+  padding:4px 4px 5px;
+  border-radius:14px;
+  border:1.8px solid #B7C7E8;
+  background:#fff;
+  color:var(--ink);
+  font-size:15.5px;
+  font-weight:900;
+  letter-spacing:-0.02em;
+  line-height:1.1;
+}
+.cap-btn:active{transform:translateY(1px);}
+.cap-btn .cap-icon{font-size:23px;line-height:1;}
+.cap-btn .cap-label{white-space:nowrap;}
+.cap-btn:disabled{opacity:.45;cursor:not-allowed;}
+.cap-btn-primary{
+  background:linear-gradient(180deg,#2C5BF5,#1B45D7);
+  border-color:#1B45D7;
+  color:#fff;
+  box-shadow:0 6px 14px rgba(27,69,215,.28);
+}
+.cap-btn-gps{
+  background:#EFF4FF;
+  border-color:#9FB6E8;
+  color:#12309E;
+}
+.capture-status{
+  display:flex;
+  flex-direction:column;
+  gap:7px;
+  margin-top:9px;
+}
+.capture-status .photo-list{gap:7px;}
+.capture-status .photo-thumb{
+  width:78px;
+  border-radius:11px;
+  border-color:#B7C7E8;
+  background:#fff;
+}
+.capture-status .photo-thumb .photo-badge{font-size:11px;padding:1px 6px;}
+
 /* 사진 */
-.photo-row{display:flex;flex-wrap:wrap;gap:9px;align-items:stretch;}
 .photo-list{display:flex;flex-wrap:wrap;gap:9px;}
 .photo-thumb{
   position:relative;
@@ -501,28 +594,9 @@ button{cursor:pointer;}
   font-weight:800;
   border-top-right-radius:9px;
 }
-.photo-add{display:flex;gap:9px;}
-.photo-btn{
-  display:flex;
-  flex-direction:column;
-  align-items:center;
-  justify-content:center;
-  gap:2px;
-  min-width:76px;
-  min-height:78px;
-  border-radius:13px;
-  border:1.8px dashed #A9B8D3;
-  background:var(--surface-2);
-  color:var(--ink-2);
-  font-size:14px;
-  font-weight:800;
-  line-height:1.2;
-}
-.photo-btn-icon{font-size:22px;line-height:1;}
-.photo-btn:disabled{opacity:.45;cursor:not-allowed;}
+.hint-alert{margin:8px 0 0;color:#8A1A22;font-weight:800;}
 
 /* GPS */
-.gps-row{display:flex;flex-direction:column;gap:9px;}
 .btn{
   display:inline-flex;
   align-items:center;
@@ -544,14 +618,15 @@ button{cursor:pointer;}
 .btn-gps:disabled{opacity:.65;}
 .gps-status{
   margin:0;
-  font-size:15px;
+  font-size:14.5px;
   font-weight:700;
   color:var(--ink-2);
-  min-height:22px;
+  min-height:21px;
+  line-height:1.35;
   word-break:keep-all;
 }
-.gps-status.ok{color:var(--green);}
-.gps-status.err{color:var(--red);}
+.gps-status.ok{color:var(--green);font-weight:800;}
+.gps-status.err{color:var(--red);font-weight:800;}
 
 .form-error{
   margin:0 0 12px;
@@ -574,6 +649,20 @@ button{cursor:pointer;}
   box-shadow:0 8px 18px rgba(27,69,215,.30);
 }
 .btn-primary:active{transform:translateY(1px);}
+
+/* ── STEP 4: 저장 버튼 (스크롤해도 엄지 닿는 위치에 고정) ── */
+.save-bar{
+  position:sticky;
+  bottom:0;
+  z-index:6;
+  margin-top:6px;
+  padding:10px 0 calc(8px + env(safe-area-inset-bottom));
+  background:var(--surface);
+  border-top:1px solid rgba(203,213,231,.9);
+  box-shadow:0 -9px 20px rgba(12,23,48,.10);
+}
+.save-bar .btn-save{min-height:58px;font-size:19px;}
+.save-bar .form-error{margin:0 0 9px;}
 .btn-ghost{
   width:100%;
   min-height:52px;
@@ -617,6 +706,7 @@ button{cursor:pointer;}
   min-width:0;
   overflow-wrap:anywhere;
 }
+.history-pillar-solo{font-size:17px;color:var(--ink-2);}
 .history-when{
   margin-left:auto;
   font-size:13.5px;
@@ -735,12 +825,20 @@ button{cursor:pointer;}
   body{font-size:16.5px;}
   .app{padding-left:11px;padding-right:11px;}
   .hero{padding:16px 14px;}
+  .hero.is-empty{padding:9px 10px;gap:8px;}
+  .banner-title{font-size:15px;}
+  .banner-sub{font-size:13px;}
   .card{padding:15px 13px 16px;}
   .chip{min-height:45px;padding:0 12px;font-size:16px;}
+  .capture-panel{padding:9px 8px 8px;}
+  .capture-bar{gap:6px;}
+  .cap-btn{min-height:72px;font-size:14.5px;}
+  .cap-btn .cap-icon{font-size:21px;}
+  .capture-head b{font-size:14.5px;}
+  .capture-head span{font-size:12px;padding:2px 7px;}
+  .capture-status .photo-thumb{width:70px;}
   .map-btn{font-size:14px;min-height:48px;}
   .hero-actions .btn{font-size:16.5px;height:54px;}
-  .photo-thumb{width:92px;}
-  .photo-btn{min-width:70px;}
   .topbar h1{font-size:22px;}
 }
 

@@ -3,7 +3,7 @@
 
 검사 범위
   A. 기본 로드 · 구조 · PWA 메타
-  B. 원터치 층·기둥 기록과 "현재 내 차 위치" 히어로
+  B. 원터치 층·기둥 기록과 "현재 내 차 위치" 히어로 (기둥 없이도 저장)
   C. 기둥·출구 사진 저장 (Canvas 압축 → IndexedDB, 새로고침 유지, 확대·삭제)
   D. 야외 GPS + 카카오·네이버·구글 지도 링크
   E. 무료주차 타이머 (남은 시간 · 10분 경고 · 초과 · 직접입력)
@@ -12,6 +12,7 @@
   H. 320 / 360 / 412px 레이아웃 (가로 넘침·글자 잘림·터치 크기)
   I. 서비스 워커 오프라인 캐시
   J. 스크린샷 캡처 (downloads/)
+  K. 첫 화면 동선: 360×740 스크롤 없이 촬영·앨범·GPS·층 + 사진만 / GPS만 저장
 
 실행: python3 test/run_checks.py
 """
@@ -182,7 +183,10 @@ async def suite_A(ctx):
     record(await page.locator("#floorChips .chip").count() == 7, "A7 층 칩 7개")
     record(await page.locator("#tagChips .chip").count() == 4, "A8 빠른 표시 4개")
     record(await page.locator("#timerChips .chip").count() == 6, "A9 타이머 프리셋 6개")
-    record(await page.locator("#photoAdd .photo-btn").count() == 2, "A10 촬영/앨범 버튼")
+    record(await page.locator(".capture-bar .cap-btn").count() == 3, "A10 촬영/앨범/GPS 3버튼")
+    record(await page.inner_text("#btnCamera") == "📷\n촬영", "A10b 촬영 버튼 라벨", await page.inner_text("#btnCamera"))
+    record("앨범" in await page.inner_text("#btnGallery"), "A10c 앨범 버튼 라벨")
+    record("GPS" in await page.inner_text("#btnGps"), "A10d GPS 버튼 라벨")
     record(await page.get_attribute("#cameraInput", "capture") == "environment", "A11 camera capture=environment")
     record("image/*" in (await page.get_attribute("#cameraInput", "accept") or ""), "A12 accept=image/*")
     record(await page.is_visible("#historyEmpty"), "A13 최근 기록 빈 안내")
@@ -207,18 +211,28 @@ async def suite_B(ctx):
     page = await new_page(ctx)
     await page.click('#floorChips .chip[data-floor="B2"]')
     record(await page.get_attribute('#floorChips .chip[data-floor="B2"]', "aria-pressed") == "true", "B1 층 칩 선택 표시")
-    # 기둥 없이 저장 → 막힘
-    await page.click("#btnSave")
-    record(await page.is_visible("#formError"), "B2 기둥 없으면 오류 안내")
-    record("기둥·구역 번호" in await page.inner_text("#formError"), "B3 오류 문구")
-    record(await page.evaluate("() => !localStorage.getItem('pss.v1')"), "B4 저장 안 됨")
 
+    # 기둥 없이 층만 골라 저장 → 주차 직후 3초 동선 (기둥은 선택 사항)
+    await page.click("#btnSave")
+    await page.wait_for_timeout(320)
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(bool(st) and st["active"] and st["active"]["floor"] == "B2", "B2 기둥 없이 층만으로 저장", st)
+    record(bool(st) and st["active"]["pillar"] == "", "B3 기둥을 비워도 저장", st["active"] if st else None)
+    record(await page.inner_text("#heroFloor") == "B2", "B4 히어로는 층만 크게 표시",
+           await page.inner_text("#heroFloor") if await page.locator("#heroFloor").count() else None)
+    record(await page.locator("#heroPillar").count() == 0, "B4b 빈 기둥은 히어로에 그리지 않음")
+
+    # 지우고 기둥까지 넣는 본 흐름
+    await page.evaluate("() => localStorage.removeItem('pss.v1')")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(220)
+    await page.click('#floorChips .chip[data-floor="B2"]')
     await page.fill("#pillarInput", "c-14")
     await page.click('#tagChips .chip[data-tag="엘리베이터 앞"]')
     await page.click('#tagChips .chip[data-tag="출구 근처"]')
     await page.fill("#memoInput", "2번 출구 가까운 자리")
     await page.click("#btnSave")
-    await page.wait_for_timeout(250)
+    await page.wait_for_timeout(320)
 
     hero = await page.inner_text("#hero")
     record("현재 내 차 위치" in hero, "B5 히어로 '현재 내 차 위치'")
@@ -252,13 +266,20 @@ async def suite_B(ctx):
     record(st["active"]["tags"] == ["엘리베이터 앞", "출구 근처"], "B18 수정해도 태그 유지")
     record(abs(st["active"]["parkedAt"] / 1000 - datetime.now().timestamp()) < 120, "B19 수정은 주차 시각 유지")
 
-    # 층 미선택 오류 (새 기록)
+    # 아무것도 없이 저장 → 막힘 (층·사진·GPS 중 하나는 필요)
     await page.evaluate("() => localStorage.removeItem('pss.v1')")
     await page.reload(wait_until="load")
     await page.wait_for_timeout(200)
+    await page.click("#btnSave")
+    record(await page.is_visible("#formError"), "B20 빈 폼으로 저장하면 오류 안내")
+    record("사진·GPS" in await page.inner_text("#formError"), "B21 오류 문구에 사진·GPS 안내",
+           await page.inner_text("#formError"))
+    record(await page.evaluate("() => !localStorage.getItem('pss.v1')"), "B22 저장되지 않음")
+    # 기둥만 있어도 저장된다
     await page.fill("#pillarInput", "A3")
     await page.click("#btnSave")
-    record("층을 선택" in await page.inner_text("#formError"), "B20 층 미선택 오류 안내")
+    await page.wait_for_timeout(300)
+    record(await page.inner_text("#heroPillar") == "A3", "B23 기둥만 있어도 저장")
     await page.close()
 
 
@@ -682,7 +703,9 @@ async def suite_I(browser):
     record(ok is True, "I1 서비스 워커 활성화")
     cached = await page.evaluate("""() => caches.keys()""")
     record(any(k.startswith("pss-") for k in cached), "I2 캐시 생성", cached)
-    files = await page.evaluate("""() => caches.open('pss-v1')
+    files = await page.evaluate("""() => caches.keys()
+        .then(ks => ks.find(k => k.startsWith('pss-')))
+        .then(k => caches.open(k))
         .then(c => c.keys()).then(ks => ks.map(r => new URL(r.url).pathname))""")
     for need in ("/index.html", "/app.css", "/app.js", "/manifest.webmanifest", "/icons/icon-192.png"):
         record(any(p.endswith(need) for p in files), "I3 캐시에 " + need, files)
@@ -704,7 +727,7 @@ async def suite_I(browser):
 async def suite_J(browser):
     now = int(datetime.now().timestamp() * 1000)
     errors = []
-    ctx = await browser.new_context(viewport={"width": 360, "height": 900}, device_scale_factor=2,
+    ctx = await browser.new_context(viewport={"width": 360, "height": 740}, device_scale_factor=2,
                                     locale="ko-KR", timezone_id="Asia/Seoul")
     # 이 샌드박스의 fontconfig 기본 글꼴이 세리프라, Android 기본 글꼴(Noto Sans CJK KR)로 고정해
     # 실제 폰 화면과 같은 모습으로 캡처한다. (앱 CSS는 시스템 산세리프 스택을 쓴다)
@@ -722,19 +745,20 @@ async def suite_J(browser):
     page.on("pageerror", lambda e: errors.append("pageerror: %s" % e))
     await page.goto(BASE + "/", wait_until="load")
     await page.wait_for_timeout(400)
-    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-home-360.png"), full_page=False)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v2-home-360.png"), full_page=False)
 
     await page.click('#floorChips .chip[data-floor="B2"]')
     await page.fill("#pillarInput", "C-14")
     await page.click('#tagChips .chip[data-tag="엘리베이터 앞"]')
     await page.fill("#memoInput", "2번 출구 가까운 자리")
-    await page.locator("#btnGps").scroll_into_view_if_needed()
+    await page.locator("#btnCamera").scroll_into_view_if_needed()
     await page.wait_for_timeout(350)
     await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-form-360.png"))
     await page.set_input_files("#cameraInput", os.path.join(ASSETS, "photo1.jpg"))
     await page.wait_for_timeout(300)
     await page.click("#btnGps")
     await page.wait_for_timeout(700)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v2-captured-360.png"))
     await page.click('#timerChips .chip[data-min="120"]')
     await page.click("#btnSave")
     await page.wait_for_timeout(1200)
@@ -747,9 +771,92 @@ async def suite_J(browser):
         localStorage.setItem('pss.v1', JSON.stringify(s)); }""")
     await page.reload(wait_until="load")
     await page.wait_for_timeout(700)
-    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-saved-360.png"), full_page=True)
-    await page.screenshot(path=os.path.join(BROWSER_DIR, "pss-saved-viewport-360.png"), full_page=False)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v2-saved-360.png"), full_page=False)
+    await page.screenshot(path=os.path.join(BROWSER_DIR, "pss-saved-full-360.png"), full_page=True)
     record(not errors, "J1 콘솔 오류 없음", errors[:4])
+    await ctx.close()
+
+
+# ────────── K. 첫 화면 동선 (360×740, 스크롤 없이) · 사진만/GPS만 저장 ──────────
+ABOVE_FOLD = [
+    ("촬영", "#btnCamera"),
+    ("앨범", "#btnGallery"),
+    ("GPS", "#btnGps"),
+    ("층 지상", '#floorChips .chip[data-floor="지상"]'),
+    ("층 B1", '#floorChips .chip[data-floor="B1"]'),
+    ("층 B2", '#floorChips .chip[data-floor="B2"]'),
+    ("층 B3", '#floorChips .chip[data-floor="B3"]'),
+    ("층 B4", '#floorChips .chip[data-floor="B4"]'),
+    ("층 B5", '#floorChips .chip[data-floor="B5"]'),
+    ("층 직접입력", '#floorChips .chip[data-floor="__custom"]'),
+    ("저장 버튼", "#btnSave"),
+]
+
+
+async def suite_K(browser, photos):
+    ctx = await browser.new_context(viewport={"width": 360, "height": 740}, device_scale_factor=2,
+                                    locale="ko-KR", permissions=["geolocation"], geolocation=GEO)
+    page = await ctx.new_page()
+    await page.goto(BASE + "/", wait_until="load")
+    await page.wait_for_timeout(320)
+    record(await page.evaluate("() => window.scrollY") == 0, "K1 첫 화면 스크롤 위치 0")
+    for label, sel in ABOVE_FOLD:
+        box = await page.locator(sel).bounding_box()
+        bottom = (box["y"] + box["height"]) if box else 10 ** 6
+        record(bool(box) and box["y"] >= 0 and bottom <= 740,
+               "K2 %s 스크롤 없이 첫 화면(y=%.0f~%.0f)" % (label, box["y"] if box else -1, bottom))
+    # 빈 상태 배너는 화면을 적게 먹는다 (예전 250px → 70px 이하)
+    hero_h = (await page.locator("#hero").bounding_box())["height"]
+    record(hero_h <= 80, "K3 빈 상태 배너 높이 80px 이하", hero_h)
+
+    # 사진만 찍고 바로 저장
+    await page.set_input_files("#cameraInput", photos[0])
+    await page.wait_for_timeout(260)
+    record(await page.locator("#photoList .photo-thumb").count() == 1, "K4 촬영 즉시 썸네일")
+    await page.click("#btnSave")
+    await page.wait_for_timeout(900)
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(bool(st) and st["active"] and st["active"]["floor"] == "", "K5 사진만으로 저장 (층 없이)")
+    record(await page.locator("#heroPhotos .hero-photo").count() == 1, "K6 사진만 저장해도 히어로에 사진")
+    record("사진으로 저장" in await page.inner_text("#hero"), "K7 히어로 문구", await page.inner_text("#heroFloor"))
+
+    # 사진만 저장한 기록도 수정 화면이 정상으로 열린다 (층 없음 → 직접입력 오해 없음)
+    await page.click("#btnEdit")
+    await page.wait_for_timeout(220)
+    record(await page.is_visible("#formCard"), "K7b 사진만 저장한 기록 수정 열림")
+    record(await page.is_hidden("#floorCustom"), "K7c 층 없음 → 직접입력 칸 숨김")
+    record(await page.locator('#floorChips .chip[aria-pressed="true"]').count() == 0, "K7d 선택된 층 칩 없음")
+    await page.click("#btnSave")
+    await page.wait_for_timeout(700)
+    record(await page.locator("#heroPhotos .hero-photo").count() == 1, "K7e 수정 저장해도 사진 유지")
+
+    # GPS만 잡고 바로 저장
+    await page.evaluate("() => localStorage.removeItem('pss.v1')")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(260)
+    await page.click("#btnGps")
+    await page.wait_for_timeout(650)
+    record("ok" in (await page.get_attribute("#gpsStatus", "class") or ""), "K8 GPS 배지 성공 표시")
+    await page.click("#btnSave")
+    await page.wait_for_timeout(800)
+    st = await page.evaluate("() => JSON.parse(localStorage.getItem('pss.v1'))")
+    record(bool(st) and st["active"] and st["active"]["gps"] is not None, "K9 GPS만으로 저장 (층·기둥 없이)")
+    record(await page.locator(".map-btn").count() == 3, "K10 GPS만 저장 → 지도 3개 바로 표시")
+    record("GPS로 저장" in await page.inner_text("#hero"), "K11 히어로 문구", await page.inner_text("#heroFloor"))
+
+    # 저장 후에도 상단 고정 저장 버튼은 폼이 접히면 사라진다
+    record(await page.is_hidden("#formCard"), "K12 저장 후 폼·저장 버튼 접힘")
+
+    # 사진 썸네일 아래 GPS 배지가 버튼 바로 아래에 붙어 있는지 (세로 순서)
+    await page.evaluate("() => localStorage.removeItem('pss.v1')")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(260)
+    cap = await page.locator("#btnCamera").bounding_box()
+    floor_box = await page.locator('#floorChips .chip[data-floor="지상"]').bounding_box()
+    record(cap["y"] + cap["height"] < floor_box["y"], "K13 촬영 → 층 순서(위→아래 동선)")
+    save_box = await page.locator("#btnSave").bounding_box()
+    record(save_box["height"] >= 52, "K14 저장 버튼 큰 터치 영역", save_box["height"])
+    await page.close()
     await ctx.close()
 
 
@@ -806,6 +913,9 @@ async def main():
 
         print("\n[J] 스크린샷 · 콘솔 오류")
         await suite_J(browser)
+
+        print("\n[K] 첫 화면 동선 360×740 · 사진만/GPS만 저장")
+        await suite_K(browser, photos)
 
         await browser.close()
     httpd.shutdown()

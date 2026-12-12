@@ -8,7 +8,7 @@
   var PHOTO_LS_KEY = 'pss.photos.v1';
   var MAX_PHOTOS = 2;
   var MAX_HISTORY = 20;
-  var VERSION = 'v1.0.0';
+  var VERSION = 'v1.1.0';
 
   var state = { active: null, history: [] };
   var editingId = null;          // 수정 중인 active id (null이면 새 기록)
@@ -26,19 +26,14 @@
   var tickHandle = null;
   var activePhotoIndex = 0;
 
-  /* 빈 상태 그림: 아이콘과 같은 차량 실루엣 */
-  var EMPTY_ART =
-    '<svg viewBox="0 0 96 96" width="72" height="72" role="presentation" focusable="false">' +
-      '<rect width="96" height="96" rx="24" fill="#E7ECFF"/>' +
-      '<g transform="translate(4.8 25) scale(0.72)">' +
-        '<path d="M8 44 L8 36 Q8 33 11 32 L30 30 L40 18 Q42 15 46 15 L74 15 Q78 15 80 18 L90 30 L109 32 Q112 33 112 36 L112 44 Q112 47 109 47 L11 47 Q8 47 8 44 Z" fill="#10203F"/>' +
+  /* 빈 상태 배너 그림: 아이콘과 같은 차량 실루엣 */
+  var BANNER_ART =
+    '<svg viewBox="0 0 48 48" width="22" height="22" role="presentation" focusable="false">' +
+      '<g transform="translate(1 1.4) scale(0.5)">' +
+        '<path d="M8 44 L8 36 Q8 33 11 32 L30 30 L40 18 Q42 15 46 15 L74 15 Q78 15 80 18 L90 30 L109 32 Q112 33 112 36 L112 44 Q112 47 109 47 L11 47 Q8 47 8 44 Z" fill="#1B45D7"/>' +
         '<path d="M45 21 Q46 19 48 19 L72 19 Q74 19 75 21 L81 30 Q82 32 79 32 L42 32 Q39 32 40 30 Z" fill="#CFDAFA"/>' +
-        '<circle cx="31" cy="45" r="10" fill="#E7ECFF"/>' +
-        '<circle cx="31" cy="45" r="8.2" fill="#10203F"/>' +
-        '<circle cx="31" cy="45" r="3.2" fill="#FFC24B"/>' +
-        '<circle cx="89" cy="45" r="10" fill="#E7ECFF"/>' +
-        '<circle cx="89" cy="45" r="8.2" fill="#10203F"/>' +
-        '<circle cx="89" cy="45" r="3.2" fill="#FFC24B"/>' +
+        '<circle cx="31" cy="45" r="8" fill="#1B45D7"/>' +
+        '<circle cx="89" cy="45" r="8" fill="#1B45D7"/>' +
       '</g>' +
     '</svg>';
 
@@ -267,12 +262,14 @@
     el.tagChips = $('tagChips');
     el.memoInput = $('memoInput');
     el.photoList = $('photoList');
-    el.photoAdd = $('photoAdd');
+    el.btnCamera = $('btnCamera');
+    el.btnGallery = $('btnGallery');
     el.cameraInput = $('cameraInput');
     el.galleryInput = $('galleryInput');
     el.photoHint = $('photoHint');
     el.gpsStatus = $('gpsStatus');
     el.btnGps = $('btnGps');
+    el.gpsLabel = $('gpsLabel');
     el.timerChips = $('timerChips');
     el.timerCustom = $('timerCustom');
     el.formError = $('formError');
@@ -321,8 +318,8 @@
     });
 
     /* 사진 */
-    $('btnCamera').addEventListener('click', function () { el.cameraInput.click(); });
-    $('btnGallery').addEventListener('click', function () { el.galleryInput.click(); });
+    el.btnCamera.addEventListener('click', function () { el.cameraInput.click(); });
+    el.btnGallery.addEventListener('click', function () { el.galleryInput.click(); });
     el.cameraInput.addEventListener('change', function () { onFilesPicked(el.cameraInput); });
     el.galleryInput.addEventListener('change', function () { onFilesPicked(el.galleryInput); });
 
@@ -446,10 +443,10 @@
     el.timerCustom.hidden = true;
     el.cameraInput.value = '';
     el.galleryInput.value = '';
-    el.gpsStatus.textContent = '아직 저장된 위치가 없어요.';
+    el.gpsStatus.textContent = '층만 골라도 저장할 수 있어요.';
     el.gpsStatus.className = 'gps-status';
     el.btnGps.disabled = false;
-    el.btnGps.textContent = '현재 GPS 위치 잡기';
+    el.gpsLabel.textContent = 'GPS';
     syncFloorChips();
     syncTagChips();
     syncTimerChips();
@@ -482,10 +479,12 @@
       el.photoList.appendChild(wrap);
     });
     var full = count >= MAX_PHOTOS;
-    Array.prototype.forEach.call(el.photoAdd.querySelectorAll('.photo-btn'), function (b) { b.disabled = full; });
+    el.btnCamera.disabled = full;
+    el.btnGallery.disabled = full;
+    el.photoHint.hidden = !full;
     el.photoHint.textContent = full
       ? '사진은 ' + MAX_PHOTOS + '장까지예요. 바꾸려면 사진을 지우고 다시 넣어 주세요.'
-      : '기둥 번호와 출구 표지판을 찍어 두면 나중에 찾기 쉬워요.';
+      : '';
   }
 
   function revokePhotoURLs() {
@@ -519,14 +518,14 @@
       return;
     }
     el.btnGps.disabled = true;
-    el.btnGps.textContent = '위치를 찾는 중…';
+    el.gpsLabel.textContent = '찾는 중';
     setGpsStatus('GPS 신호를 잡고 있어요. 잠시만 기다려 주세요.', '');
     var done = false;
     var finish = function () {
       if (done) return;
       done = true;
       el.btnGps.disabled = false;
-      el.btnGps.textContent = '현재 GPS 위치 다시 잡기';
+      el.gpsLabel.textContent = 'GPS';
     };
     var timer = setTimeout(function () {
       finish();
@@ -542,7 +541,7 @@
         acc: Math.round(c.accuracy || 0),
         at: Date.now()
       };
-      setGpsStatus('GPS 저장됨 · 정확도 ±' + draft.gps.acc + 'm', 'ok');
+      setGpsStatus('✓ GPS 저장됨 · 정확도 ±' + draft.gps.acc + 'm', 'ok');
     }, function (err) {
       clearTimeout(timer); finish();
       var msg = '위치를 가져오지 못했어요. ';
@@ -563,14 +562,12 @@
     clearError();
     var floor = currentFloor();
     var pillar = normPillar(el.pillarInput.value);
-    if (!floor) {
-      showError('층을 선택해 주세요. (예: B2)');
-      if (draft.floor === '__custom') el.floorCustom.focus();
-      return;
-    }
-    if (!pillar) {
-      showError('기둥·구역 번호를 적어 주세요. (예: C-14)');
-      el.pillarInput.focus();
+    var photoCount = draft.keepPhotoIds.length + draft.files.length;
+    var hasGps = !!draft.gps;
+    /* 사진만, GPS만, 층만 — 무엇이든 하나 담았으면 바로 저장된다.
+       (기둥 번호를 몰라도 막지 않는다: 주차 직후 3초 안에 저장하는 게 목적) */
+    if (!floor && !pillar && !photoCount && !hasGps) {
+      showError('층을 고르거나 사진·GPS를 먼저 담아 주세요. 그 중 하나만 있어도 저장돼요.');
       return;
     }
     if (draft.freeMinutes === -1 && !currentFreeMinutes()) {
@@ -693,7 +690,7 @@
     };
     el.pillarInput.value = s.pillar || '';
     el.memoInput.value = s.memo || '';
-    if (isCustomFloor(s.floor)) {
+    if (s.floor && isCustomFloor(s.floor)) {
       draft.floor = '__custom';
       el.floorCustom.hidden = false;
       el.floorCustom.value = s.floor || '';
@@ -786,14 +783,40 @@
     }
   }
 
+  /* 히어로 큰 글씨: 층·기둥 중 있는 것만, 둘 다 없으면 사진·GPS로 저장된 자리임을 보여 준다 */
+  function heroPlaceHtml(s) {
+    var floor = s.floor ? String(s.floor) : '';
+    var pillar = s.pillar ? String(s.pillar) : '';
+    if (floor && pillar) {
+      return '<div class="hero-place">' +
+        '<span class="hero-floor" id="heroFloor">' + esc(floor) + '</span>' +
+        '<span class="hero-sep" aria-hidden="true">·</span>' +
+        '<span class="hero-pillar" id="heroPillar">' + esc(pillar) + '</span>' +
+      '</div>';
+    }
+    if (pillar) {
+      return '<div class="hero-place"><span class="hero-pillar" id="heroPillar">' + esc(pillar) + '</span></div>';
+    }
+    if (floor) {
+      return '<div class="hero-place"><span class="hero-floor" id="heroFloor">' + esc(floor) + '</span></div>';
+    }
+    var photos = (s.photos || []).length;
+    var label = s.gps && photos ? '사진·GPS로 저장'
+      : s.gps ? 'GPS로 저장'
+      : photos ? '사진으로 저장' : '위치 저장됨';
+    return '<div class="hero-place"><span class="hero-floor hero-floor-solo" id="heroFloor">' + esc(label) + '</span></div>';
+  }
+
   function renderHero() {
     var s = state.active;
     if (!s) {
       el.hero.className = 'hero is-empty';
       el.hero.innerHTML =
-        '<div class="hero-empty-art" aria-hidden="true">' + EMPTY_ART + '</div>' +
-        '<h2 class="hero-empty-title">아직 저장한 위치가 없어요</h2>' +
-        '<p class="hero-empty-text">아래에서 지금 주차한 층과 기둥만 적으면<br>다음에 1초 만에 찾을 수 있어요.</p>';
+        '<span class="banner-badge" aria-hidden="true">' + BANNER_ART + '</span>' +
+        '<div class="banner-text">' +
+          '<p class="banner-title">아직 저장한 위치가 없어요</p>' +
+          '<p class="banner-sub">사진·GPS·층 하나만 담고 저장하세요</p>' +
+        '</div>';
       el.formCard.hidden = false;
       return;
     }
@@ -805,6 +828,7 @@
     var photosHtml = (s.photos || []).length
       ? '<div class="hero-photos" id="heroPhotos"></div>' : '';
 
+    var placeHtml = heroPlaceHtml(s);
     var timerHtml = '';
     if (s.freeMinutes) {
       timerHtml =
@@ -825,11 +849,7 @@
 
     el.hero.innerHTML =
       '<p class="hero-tagline"><span class="live-dot" aria-hidden="true"></span>현재 내 차 위치</p>' +
-      '<div class="hero-place">' +
-        '<span class="hero-floor" id="heroFloor">' + esc(s.floor) + '</span>' +
-        '<span class="hero-sep" aria-hidden="true">·</span>' +
-        '<span class="hero-pillar" id="heroPillar">' + esc(s.pillar) + '</span>' +
-      '</div>' +
+      placeHtml +
       '<p class="hero-sub"><strong id="heroElapsed">' + esc(fmtElapsed(Date.now() - s.parkedAt)) + '</strong>' +
         ' 주차 · ' + esc(fmtWhen(s.parkedAt)) + '</p>' +
       (tagsHtml ? '<div class="hero-tags">' + tagsHtml + '</div>' : '') +
@@ -1002,8 +1022,9 @@
   function buildShareText(s) {
     var lines = [];
     lines.push('🚗 내 차 위치');
-    lines.push('층: ' + s.floor);
-    lines.push('기둥·구역: ' + s.pillar);
+    if (s.floor) lines.push('층: ' + s.floor);
+    if (s.pillar) lines.push('기둥·구역: ' + s.pillar);
+    if (!s.floor && !s.pillar) lines.push('자리: ' + spotLabel(s));
     lines.push('주차: ' + fmtWhen(s.parkedAt) + ' (' + fmtElapsed(Date.now() - s.parkedAt) + ')');
     if (s.tags && s.tags.length) lines.push('표시: ' + s.tags.join(', '));
     if (s.memo) lines.push('메모: ' + s.memo);
@@ -1087,6 +1108,16 @@
     });
   }
 
+  function spotLabel(spot) {
+    var parts = [];
+    if (spot && spot.floor) parts.push(spot.floor);
+    if (spot && spot.pillar) parts.push(spot.pillar);
+    if (parts.length) return parts.join(' ');
+    if (spot && (spot.photos || []).length) return '사진으로 저장한 자리';
+    if (spot && spot.gps) return 'GPS로 저장한 자리';
+    return '저장한 자리';
+  }
+
   function reuseSpot(id) {
     var item = state.history.find(function (h) { return h.id === id; });
     if (!item) return;
@@ -1113,7 +1144,7 @@
     resetForm();
     render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    toast(item.floor + ' ' + item.pillar + '에 다시 주차했어요');
+    toast(spotLabel(item) + '에 다시 주차했어요');
   }
 
   function deleteHistory(id) {
@@ -1149,11 +1180,14 @@
       var meta = [];
       if (h.tags && h.tags.length) meta.push(h.tags.join(' · '));
       if (h.memo) meta.push(h.memo);
+      if (h.photos && h.photos.length) meta.push('사진 ' + h.photos.length + '장');
       if (h.gps) meta.push('GPS 저장됨');
       li.innerHTML =
         '<div class="history-top">' +
-          '<span class="floor-badge">' + esc(h.floor) + '</span>' +
-          '<span class="history-pillar">' + esc(h.pillar) + '</span>' +
+          (h.floor ? '<span class="floor-badge">' + esc(h.floor) + '</span>' : '') +
+          (h.pillar
+            ? '<span class="history-pillar">' + esc(h.pillar) + '</span>'
+            : '<span class="history-pillar history-pillar-solo">' + esc(spotLabel(h)) + '</span>') +
           '<span class="history-when">' + esc(fmtWhen(h.parkedAt)) + '</span>' +
         '</div>' +
         (meta.length ? '<p class="history-meta">' + esc(meta.join(' · ')) + '</p>' : '') +
