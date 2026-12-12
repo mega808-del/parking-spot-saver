@@ -35,13 +35,13 @@ manifest.webmanifest     PWA 설치 정보
 sw.js                    오프라인 캐시 (pss-v2)
 icons/                   앱 아이콘 (P 배지 + 차량 실루엣)
 tools/make_icons.py      아이콘 생성 스크립트 (PNG·SVG 동시 생성)
-test/run_checks.py       Playwright 자동 검증 190건
+test/run_checks.py       Playwright 자동 검증 191건
 ```
 
 ## 검증
 
 ```bash
-python3 test/run_checks.py     # 190/190 통과
+python3 test/run_checks.py     # 191/191 통과
 ```
 
 - 5개 핵심 기능 전부, IndexedDB/localStorage 새로고침 유지, GPS 목킹과 지도 링크, 타이머 카운트다운·경고·초과,

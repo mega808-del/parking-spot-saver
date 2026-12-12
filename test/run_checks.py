@@ -829,6 +829,11 @@ async def suite_K(browser, photos):
     await page.click("#btnSave")
     await page.wait_for_timeout(700)
     record(await page.locator("#heroPhotos .hero-photo").count() == 1, "K7e 수정 저장해도 사진 유지")
+    await page.click("#btnExit")
+    await page.wait_for_timeout(400)
+    item = await page.inner_text(".history-item")
+    record("사진으로 저장한 자리" in item and "사진 1장" in item,
+           "K7f 사진만 저장한 기록은 기록 목록에 설명과 함께 표시", item)
 
     # GPS만 잡고 바로 저장
     await page.evaluate("() => localStorage.removeItem('pss.v1')")
