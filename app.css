@@ -520,28 +520,6 @@ button{cursor:pointer;}
   padding:9px 10px 6px;
   margin-bottom:14px;
 }
-.capture-head{
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:8px;
-  margin:0 2px 7px;
-}
-.capture-head b{
-  font-size:17px;
-  font-weight:900;
-  letter-spacing:-0.02em;
-  color:#12309E;
-}
-.capture-head span{
-  flex:none;
-  padding:4px 10px;
-  border-radius:999px;
-  background:#DCE6FF;
-  color:#31488F;
-  font-size:13px;
-  font-weight:800;
-}
 /* 위에서부터 차례로 한 줄씩: 촬영 → 앨범 → GPS (크고 누르기 쉬운 풀폭 버튼) */
 .capture-bar{
   display:grid;
@@ -871,8 +849,6 @@ button{cursor:pointer;}
   .cap-btn-primary{min-height:62px;font-size:20px;}
   .cap-btn .cap-icon{font-size:22px;}
   .cap-btn-primary .cap-icon{font-size:24px;}
-  .capture-head b{font-size:16px;}
-  .capture-head span{font-size:12.5px;padding:3px 8px;}
   .capture-status .photo-thumb{width:84px;}
   .map-btn{font-size:16px;min-height:54px;}
   .hero-actions .btn{font-size:18px;height:60px;}

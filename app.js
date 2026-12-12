@@ -8,7 +8,7 @@
   var PHOTO_LS_KEY = 'pss.photos.v1';
   var MAX_PHOTOS = 2;
   var MAX_HISTORY = 20;
-  var VERSION = 'v1.2.1';
+  var VERSION = 'v1.2.2';
 
   var state = { active: null, history: [] };
   var editingId = null;          // 수정 중인 active id (null이면 새 기록)

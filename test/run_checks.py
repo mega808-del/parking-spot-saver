@@ -189,9 +189,18 @@ async def suite_A(ctx):
     record(await page.inner_text("#btnCamera") == "📷\n사진 촬영하기", "A10b 촬영 버튼 라벨", await page.inner_text("#btnCamera"))
     record("앨범에서 사진 고르기" in await page.inner_text("#btnGallery"), "A10c 앨범 버튼 라벨")
     record("GPS 위치 잡기" in await page.inner_text("#btnGps"), "A10d GPS 버튼 라벨")
-    badge = await page.inner_text(".capture-head span")
-    record(badge == "안 찍어도 됨", "A10e 사진 배지 문구(선택 사항임을 분명히)", badge)
-    record("선택 · 사진 2장" not in await page.inner_text("body"), "A10f 헷갈리는 옛 배지 문구 없음")
+    # v1.2.2: '먼저 찍기'·'안 찍어도 됨' 중복 머리글을 없앴다 (버튼만 봐도 알 수 있음)
+    record(await page.locator(".capture-head").count() == 0,
+           "A10e 중복 머리글(.capture-head) 없음", await page.locator(".capture-head").count())
+    body_text = await page.inner_text("body")
+    record("먼저 찍기" not in body_text and "안 찍어도 됨" not in body_text,
+           "A10e2 '먼저 찍기'·'안 찍어도 됨' 라벨 화면에 없음")
+    gap = await page.evaluate("""() => {
+        const p = document.querySelector('.capture-panel').getBoundingClientRect();
+        const b = document.querySelector('#btnCamera').getBoundingClientRect();
+        return Math.round(b.top - p.top); }""")
+    record(0 <= gap <= 20, "A10e3 촬영 버튼이 패널 맨 위에 바로 표시(머리글 없음)", gap)
+    record("선택 · 사진 2장" not in body_text, "A10f 헷갈리는 옛 배지 문구 없음")
     note = await page.inner_text("#gpsStatus")
     record("최대 2장" in note and "안 찍어도" in note and "기둥" in note,
            "A10g 사진 안내 문구(최대 2장·안 찍어도 저장)", note)
@@ -753,7 +762,7 @@ async def suite_J(browser):
     page.on("pageerror", lambda e: errors.append("pageerror: %s" % e))
     await page.goto(BASE + "/", wait_until="load")
     await page.wait_for_timeout(400)
-    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v3-home-360.png"), full_page=False)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v4-home-360.png"), full_page=False)
 
     await page.click('#floorChips .chip[data-floor="B2"]')
     await page.fill("#pillarInput", "C-14")
@@ -766,7 +775,7 @@ async def suite_J(browser):
     await page.wait_for_timeout(300)
     await page.click("#btnGps")
     await page.wait_for_timeout(700)
-    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v3-captured-360.png"))
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v4-captured-360.png"))
     await page.click('#timerChips .chip[data-min="120"]')
     await page.click("#btnSave")
     await page.wait_for_timeout(1200)
@@ -779,7 +788,7 @@ async def suite_J(browser):
         localStorage.setItem('pss.v1', JSON.stringify(s)); }""")
     await page.reload(wait_until="load")
     await page.wait_for_timeout(700)
-    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v3-saved-360.png"), full_page=False)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v4-saved-360.png"), full_page=False)
     await page.screenshot(path=os.path.join(BROWSER_DIR, "pss-saved-full-360.png"), full_page=True)
     record(not errors, "J1 콘솔 오류 없음", errors[:4])
     await ctx.close()
