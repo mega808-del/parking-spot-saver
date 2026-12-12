@@ -16,7 +16,7 @@
 <meta name="apple-mobile-web-app-title" content="주차 위치">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="stylesheet" href="./vendor/leaflet.css">
-<link rel="stylesheet" href="./app.css?v=1.3.0">
+<link rel="stylesheet" href="./app.css?v=1.4.0">
 </head>
 <body>
 <div class="app">
@@ -150,7 +150,7 @@
     </section>
 
     <footer class="foot">
-      <p class="foot-line"><strong>Parking Spot Saver</strong> <span id="versionLabel">v1.3.0</span></p>
+      <p class="foot-line"><strong>Parking Spot Saver</strong> <span id="versionLabel">v1.4.0</span></p>
       <p class="foot-line">
         <a href="https://mega808-del.github.io/cozypick-privacy/" target="_blank" rel="noopener">개인정보처리방침</a>
         <span class="dot">·</span>
@@ -193,12 +193,27 @@
   </div>
 </div>
 
+<div class="modal nav-modal" id="navModal" role="dialog" aria-modal="true" aria-labelledby="navTitle" hidden>
+  <div class="modal-backdrop" id="navBackdrop"></div>
+  <div class="nav-sheet" id="navSheet" tabindex="-1" role="document">
+    <h2 class="nav-title" id="navTitle">어떤 지도로 안내받을까요?</h2>
+    <p class="nav-spot" id="navSpot"></p>
+    <p class="nav-spot-meta" id="navSpotMeta"></p>
+    <div class="nav-actions">
+      <a class="nav-btn nav-kakao" id="navKakao" href="#" target="_blank" rel="noopener">카카오맵으로 안내</a>
+      <a class="nav-btn nav-naver" id="navNaver" href="#" target="_blank" rel="noopener">네이버지도로 안내</a>
+      <a class="nav-btn nav-google" id="navGoogle" href="#" target="_blank" rel="noopener">구글지도로 안내</a>
+    </div>
+    <button type="button" class="btn btn-ghost nav-close" id="btnNavClose">닫기</button>
+  </div>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite" hidden>
   <span id="toastText"></span>
   <button type="button" id="toastAction" hidden>실행취소</button>
 </div>
 
 <script src="./vendor/leaflet.js"></script>
-<script src="./app.js?v=1.3.0"></script>
+<script src="./app.js?v=1.4.0"></script>
 </body>
 </html>

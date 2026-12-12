@@ -15,6 +15,10 @@
   K. 첫 화면 동선: 360×740 스크롤 없이 촬영·앨범·GPS·층 + 사진만 / GPS만 저장
   L. 버튼 확대·위→아래 세로 배치 (v1.2.0): 촬영→앨범→GPS 풀폭 세로 배치, 층 4칸·타이머 3칸·표시 2칸 그리드
      각 버튼 높이·글씨 크기·글자 잘림 없음, 히어로·기록 버튼 크기
+  M. 위치 이름(역지오코딩) · 지도에서 위치 고르기 (v1.3.0)
+  N. 기록 동기화 · 눌러서 지도 안내 (v1.4.0): '주차 중'이 최근 기록 맨 위에 함께 표시되고
+     저장·수정·출차 때마다 즉시 맞춰지며(중복 없음), GPS 기록을 누르면 카카오·네이버·구글
+     지도 고르기 창이 열리고 닫기·배경·Escape·지도 선택으로 닫힌다.
 
 실행: python3 test/run_checks.py
 """
@@ -672,7 +676,9 @@ async def suite_G(ctx):
     await page.wait_for_timeout(300)
     record(await page.is_visible("#heroFloor"), "G9 출차 실행취소 → 히어로 복귀")
     record(await page.inner_text("#heroPillar") == "K-9", "G10 실행취소 기둥 유지")
-    record(await page.locator(".history-item").count() == 0, "G11 실행취소 후 기록 제거")
+    record(await page.locator(".history-item:not(.is-active)").count() == 0,
+           "G11 실행취소 후 지난 기록 제거(주차 중만 남음)",
+           await page.locator(".history-item").count())
 
     # 여기 다시 주차
     await page.click("#btnExit")
@@ -681,7 +687,8 @@ async def suite_G(ctx):
     await page.wait_for_timeout(300)
     record(await page.inner_text("#heroPillar") == "K-9", "G12 여기 다시 주차 → 히어로 복원")
     record("방금 전" in await page.inner_text("#heroElapsed"), "G13 다시 주차 시 주차 시각 갱신")
-    record(await page.locator(".history-item").count() == 0, "G14 다시 주차한 기록은 목록에서 제거")
+    record(await page.locator(".history-item:not(.is-active)").count() == 0,
+           "G14 다시 주차한 기록은 지난 기록에서 제거")
 
     # 삭제 + 실행취소
     await page.click("#btnExit")
@@ -1306,6 +1313,261 @@ async def suite_M(browser):
     await ctx.close()
 
 
+NAV_BOX_JS = """() => {
+  const de = document.documentElement;
+  const sheet = document.querySelector('#navSheet').getBoundingClientRect();
+  const btns = [...document.querySelectorAll('.nav-btn')].map(a => {
+      const r = a.getBoundingClientRect();
+      const cs = getComputedStyle(a);
+      return {text: (a.textContent || '').trim(), h: Math.round(r.height),
+              w: Math.round(r.width), font: Math.round(parseFloat(cs.fontSize) * 10) / 10};
+  });
+  return {overflow: de.scrollWidth - de.clientWidth, vw: window.innerWidth,
+          left: Math.round(sheet.left), right: Math.round(sheet.right),
+          top: Math.round(sheet.top), bottom: Math.round(sheet.bottom), btns};
+}"""
+
+
+async def suite_N(browser):
+    now = int(datetime.now().timestamp() * 1000)
+    errors = []
+    ctx = await make_ctx(browser, viewport={"width": 360, "height": 740}, device_scale_factor=2,
+                         locale="ko-KR", timezone_id="Asia/Seoul",
+                         permissions=["geolocation"], geolocation=GEO)
+    page = await ctx.new_page()
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: errors.append("pageerror: %s" % e))
+    await page.goto(BASE + "/", wait_until="load")
+    await page.evaluate("() => localStorage.clear()")
+    await page.reload(wait_until="load")
+    await page.wait_for_timeout(300)
+
+    # ── 버전 표시 ──
+    record(await page.inner_text("#versionLabel") == "v1.4.0", "N0 화면 버전 v1.4.0",
+           await page.inner_text("#versionLabel"))
+    record("v=1.4.0" in (await page.get_attribute('script[src*="app.js"]', "src") or ""),
+           "N0b app.js 캐시 갱신 주소(v=1.4.0)", await page.get_attribute('script[src*="app.js"]', "src"))
+    record("v=1.4.0" in (await page.get_attribute('link[href*="app.css"]', "href") or ""),
+           "N0c app.css 캐시 갱신 주소(v=1.4.0)")
+
+    # ── N1: 저장하자마자 최근 기록 맨 위에 '주차 중' ──
+    await page.click('#floorChips .chip[data-floor="B2"]')
+    await page.fill("#pillarInput", "C-14")
+    await page.click("#btnGps")
+    await page.wait_for_timeout(900)
+    await page.click("#btnSave")
+    await page.wait_for_timeout(700)
+    record(await page.locator(".history-item").count() == 1, "N1 저장 직후 최근 기록에 1건",
+           await page.locator(".history-item").count())
+    record(await page.inner_text("#historyCount") == "1", "N1b 기록 개수에 주차 중 포함",
+           await page.inner_text("#historyCount"))
+    record(await page.is_hidden("#historyEmpty"), "N1c 기록이 있으면 빈 안내 숨김")
+    first = page.locator(".history-item").first
+    first_txt = await first.inner_text()
+    record("주차 중" in first_txt, "N1d 맨 위 항목에 '주차 중' 배지", first_txt)
+    record(await first.locator(".live-badge").count() == 1, "N1e 주차 중 배지 요소")
+    record("C-14" in first_txt and "B2" in first_txt, "N1f 주차 중 항목에 층·기둥", first_txt)
+    record("덕림빌딩" in first_txt, "N1g 주차 중 항목에 위치 이름", first_txt)
+    record(await first.locator('.history-actions').count() == 0 and
+           await first.locator('[data-act="reuse"]').count() == 0 and
+           await first.locator('[data-act="del"]').count() == 0,
+           "N1h 주차 중 항목에는 다시주차·삭제 버튼 없음")
+    record(await first.locator('[data-act="nav"]').count() == 1, "N1i GPS로 저장한 항목은 누를 수 있음")
+    record("누르면 지도 안내" in first_txt, "N1j 누르면 지도 안내 힌트", first_txt)
+    record(await page.is_visible(".history-item.is-active"), "N1k 주차 중 항목 강조 표시")
+
+    # ── N2: 위치 수정 → 주차 중 항목이 즉시 따라온다 ──
+    await page.click("#btnEdit")
+    await page.wait_for_timeout(200)
+    await page.click('#floorChips .chip[data-floor="B3"]')
+    await page.fill("#pillarInput", "D-9")
+    await page.click("#btnSave")
+    await page.wait_for_timeout(600)
+    first_txt = await page.locator(".history-item").first.inner_text()
+    record("D-9" in first_txt and "B3" in first_txt, "N2 위치 수정이 기록에 바로 반영", first_txt)
+    record("C-14" not in first_txt, "N2b 수정 전 기둥은 기록에서 사라짐", first_txt)
+    record(await page.locator(".history-item").count() == 1, "N2c 수정은 기록을 늘리지 않음")
+
+    # ── N3: GPS 기록을 누르면 지도 고르기 창 ──
+    await page.locator('.history-item [data-act="nav"]').first.click()
+    await page.wait_for_timeout(250)
+    record(await page.is_visible("#navModal"), "N3 기록을 누르면 지도 고르기 창 열림")
+    title = await page.inner_text("#navTitle")
+    record(title == "어떤 지도로 안내받을까요?", "N3b 창 제목", title)
+    spot = await page.inner_text("#navSpot")
+    record("덕림빌딩" in spot, "N3c 창에 장소 이름", spot)
+    spot_meta = await page.inner_text("#navSpotMeta")
+    record("D-9" in spot_meta and "B3" in spot_meta, "N3d 창에 층·기둥", spot_meta)
+    hrefs = await page.evaluate("""() => ['navKakao','navNaver','navGoogle']
+        .map(id => document.getElementById(id).getAttribute('href'))""")
+    record(any("map.kakao.com" in h for h in hrefs), "N3e 카카오맵 링크", hrefs)
+    record(any("map.naver.com" in h for h in hrefs), "N3f 네이버지도 링크", hrefs)
+    record(any("google.com/maps" in h for h in hrefs), "N3g 구글지도 링크", hrefs)
+    record(all("37.5665" in h and "126.978" in h for h in hrefs), "N3h 링크에 기록의 좌표", hrefs)
+    labels = await page.inner_text(".nav-actions")
+    record("카카오맵으로 안내" in labels and "네이버지도로 안내" in labels and "구글지도로 안내" in labels,
+           "N3i 지도 버튼 한글 라벨", labels)
+    targets = await page.evaluate("""() => [...document.querySelectorAll('.nav-btn')].map(a => a.target)""")
+    record(all(t == "_blank" for t in targets), "N3j 지도 링크 새 창 열기")
+    record((await page.inner_text("#btnNavClose")).strip() == "닫기", "N3k 닫기 버튼")
+
+    # ── N4: 세 가지 닫기 (닫기 버튼 · 배경 · Escape) ──
+    await page.click("#btnNavClose")
+    await page.wait_for_timeout(200)
+    record(await page.is_hidden("#navModal"), "N4 닫기 버튼으로 닫힘")
+    await page.locator('.history-item [data-act="nav"]').first.click()
+    await page.wait_for_timeout(200)
+    await page.mouse.click(180, 60)
+    await page.wait_for_timeout(200)
+    record(await page.is_hidden("#navModal"), "N4b 배경을 누르면 닫힘")
+    await page.locator('.history-item [data-act="nav"]').first.click()
+    await page.wait_for_timeout(200)
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(200)
+    record(await page.is_hidden("#navModal"), "N4c Escape로 닫힘")
+
+    # ── N5: 지도를 고르면 창이 닫힌다 (링크 이동은 막고 확인) ──
+    await page.locator('.history-item [data-act="nav"]').first.click()
+    await page.wait_for_timeout(200)
+    await page.evaluate("""() => { document.getElementById('navKakao')
+        .addEventListener('click', e => e.preventDefault()); }""")
+    await page.click("#navKakao")
+    await page.wait_for_timeout(250)
+    record(await page.is_hidden("#navModal"), "N5 지도 링크를 누르면 창이 닫힘")
+
+    # ── N6: 출차 완료 → 주차 중이 기록으로 넘어가고 중복 없음 ──
+    await page.click("#btnExit")
+    await page.wait_for_timeout(500)
+    record(await page.locator(".history-item").count() == 1, "N6 출차 후 기록 1건(중복 없음)",
+           await page.locator(".history-item").count())
+    record(await page.inner_text("#historyCount") == "1", "N6b 출차 후 개수 그대로 1",
+           await page.inner_text("#historyCount"))
+    item = await page.locator(".history-item").first.inner_text()
+    record("주차 중" not in item, "N6c 출차하면 '주차 중' 배지 사라짐", item)
+    record(await page.locator('.history-item [data-act="reuse"]').count() == 1 and
+           await page.locator('.history-item [data-act="del"]').count() == 1,
+           "N6d 지난 기록에는 다시주차·삭제 버튼")
+    record(not await page.is_visible("#historyEmpty"), "N6e 출차 후에도 기록이 있으면 빈 안내 숨김")
+    record(await page.locator('.history-item [data-act="nav"]').count() == 1,
+           "N6f 지난 GPS 기록도 눌러서 지도 안내")
+
+    # ── N7: 주차 중 + 지난 기록이 함께 있을 때 순서·개수 ──
+    await set_state(page, {
+        "active": {"id": "a-now", "floor": "B1", "pillar": "A-2", "tags": [], "memo": "",
+                   "parkedAt": now - 300000, "photos": [],
+                   "gps": {"lat": 35.1466, "lng": 126.9012, "acc": 8, "at": now,
+                           "source": "gps", "placeName": "덕림빌딩 · 월산동"},
+                   "freeMinutes": None, "notified": False},
+        "history": [
+            {"id": "h-gps", "floor": "B3", "pillar": "A-7", "tags": [], "memo": "",
+             "parkedAt": now - 86400000, "leftAt": now - 86000000, "photos": [],
+             "gps": {"lat": 35.15, "lng": 126.9, "acc": 0, "at": now, "source": "map",
+                     "placeName": "덕림빌딩 · 월산동"}, "freeMinutes": None},
+            {"id": "h-nogps", "floor": "B4", "pillar": "E-3", "tags": ["입구 근처"], "memo": "",
+             "parkedAt": now - 172800000, "leftAt": now - 172000000, "photos": [],
+             "gps": None, "freeMinutes": None}]})
+    await page.wait_for_timeout(350)
+    items = page.locator(".history-item")
+    record(await items.count() == 3, "N7 주차 중 + 지난 기록 2건 = 3건", await items.count())
+    record(await page.inner_text("#historyCount") == "3", "N7b 개수 배지 3",
+           await page.inner_text("#historyCount"))
+    record(await items.nth(0).get_attribute("data-id") == "a-now", "N7c 주차 중이 맨 위",
+           await items.nth(0).get_attribute("data-id"))
+    record("주차 중" in await items.nth(0).inner_text(), "N7d 맨 위 항목이 주차 중")
+    record(await items.nth(2).locator('[data-act="nav"]').count() == 0,
+           "N7e GPS가 없는 기록은 누를 수 없음")
+    record(await items.nth(2).locator('.history-hint').count() == 0,
+           "N7f GPS가 없으면 지도 안내 힌트도 없음")
+    await items.nth(2).locator('.history-open').click()
+    await page.wait_for_timeout(250)
+    record(await page.is_hidden("#navModal"), "N7g GPS 없는 기록을 눌러도 창은 안 열림")
+    record(await items.nth(1).locator('[data-act="nav"]').count() == 1,
+           "N7h 지난 GPS 기록은 누를 수 있음")
+    await items.nth(0).locator('[data-act="nav"]').click()
+    await page.wait_for_timeout(250)
+    record(await page.is_visible("#navModal"), "N7i 주차 중 항목도 눌러서 지도 안내")
+    meta_spot = await page.inner_text("#navSpotMeta")
+    record("주차 중" in meta_spot and "A-2" in meta_spot, "N7j 주차 중 안내 문구", meta_spot)
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(200)
+
+    # ── N7k: 층만 있는 기록은 층 이름을 두 번 쓰지 않는다 ──
+    await set_state(page, {"active": None, "history": [
+        {"id": "hf", "floor": "B4", "pillar": "", "tags": [], "memo": "",
+         "parkedAt": now - 3600000, "leftAt": now - 3500000, "photos": [], "gps": None, "freeMinutes": None}]})
+    await page.wait_for_timeout(300)
+    t1 = await page.locator(".history-item").first.inner_text()
+    record(t1.count("B4") == 1, "N7k 층만 있는 기록은 층 이름을 한 번만", t1)
+
+    # ── N8: 지도 고르기 창 레이아웃 (320 / 360 / 412) ──
+    for W in (320, 360, 412):
+        c2 = await make_ctx(browser, viewport={"width": W, "height": 740}, device_scale_factor=2,
+                            locale="ko-KR", timezone_id="Asia/Seoul")
+        p2 = await c2.new_page()
+        await p2.goto(BASE + "/", wait_until="load")
+        await p2.evaluate("""s => localStorage.setItem('pss.v1', JSON.stringify(s))""",
+                          {"active": None, "history": [
+                              {"id": "nav1", "floor": "B2", "pillar": "C-14", "tags": [], "memo": "",
+                               "parkedAt": now - 7200000, "leftAt": now - 3600000, "photos": [],
+                               "gps": {"lat": 35.1466, "lng": 126.9012, "acc": 0, "at": now,
+                                       "source": "map", "placeName": "덕림빌딩 · 월산동",
+                                       "address": "광주광역시 남구 덕림중앙길 123"},
+                               "freeMinutes": 60}]})
+        await p2.reload(wait_until="load")
+        await p2.wait_for_timeout(300)
+        await p2.locator('.history-item [data-act="nav"]').first.click()
+        await p2.wait_for_timeout(300)
+        r = await p2.evaluate(NAV_BOX_JS)
+        record(r["overflow"] <= 0, "N8 %dpx 지도 안내 창 가로 넘침 없음" % W, r["overflow"])
+        record(r["left"] >= -1 and r["right"] <= r["vw"] + 1 and r["bottom"] <= 740,
+               "N8b %dpx 안내 시트가 화면 안" % W, r)
+        record(len(r["btns"]) == 3 and all(b["h"] >= 56 and b["font"] >= 17 and b["w"] >= min(W - 60, 260)
+                                            for b in r["btns"]),
+               "N8c %dpx 지도 버튼 큼(높이·글씨·넓이)" % W, r["btns"])
+        rec = await p2.evaluate(LAYOUT_JS)
+        record(rec["overflow"] <= 0, "N8d %dpx 안내 창 열린 화면 가로 넘침 없음" % W, rec["overflow"])
+        await c2.close()
+
+    # ── N9: 스크린샷 (기록 목록 · 지도 안내 창) ──
+    await set_state(page, {
+        "active": {"id": "shot-a", "floor": "B2", "pillar": "C-14", "tags": ["엘리베이터 앞"],
+                   "memo": "2번 출구 가까운 자리", "parkedAt": now - 65 * 60 * 1000, "photos": [],
+                   "gps": {"lat": 37.5665, "lng": 126.978, "acc": 9, "at": now, "source": "gps",
+                           "placeName": "덕림빌딩 · 월산동"},
+                   "freeMinutes": 120, "notified": False},
+        "history": [
+            {"id": "shot-h1", "floor": "B3", "pillar": "A-7", "tags": ["입구 근처"], "memo": "어제 점심때",
+             "parkedAt": now - 26 * 60 * 60 * 1000, "leftAt": now - 24 * 60 * 60 * 1000, "photos": [],
+             "gps": {"lat": 35.1466, "lng": 126.9012, "acc": 0, "at": now, "source": "map",
+                     "placeName": "덕림빌딩 · 월산동", "address": "광주광역시 남구 덕림중앙길"},
+             "freeMinutes": 60}]})
+    await page.wait_for_timeout(400)
+    await page.evaluate("() => document.getElementById('historyCard').scrollIntoView({block:'start'})")
+    await page.wait_for_timeout(400)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v6-history-360.png"))
+    record(os.path.exists(os.path.join(DOWNLOADS, "parking-spot-saver-v6-history-360.png")),
+           "N9 기록 목록 스크린샷 저장")
+    await page.locator('.history-item [data-act="nav"]').first.click()
+    await page.wait_for_timeout(450)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v6-nav-modal-360.png"))
+    record(os.path.exists(os.path.join(DOWNLOADS, "parking-spot-saver-v6-nav-modal-360.png")),
+           "N9b 지도 안내 창 스크린샷 저장")
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(200)
+    record(not errors, "N10 기록·지도 안내 사용 중 콘솔 오류 없음", errors[:4])
+    await ctx.close()
+
+    # ── N11: 서비스 워커 캐시 이름 pss-v7 ──
+    ctx = await make_ctx(browser, viewport={"width": 360, "height": 740}, locale="ko-KR")
+    page = await ctx.new_page()
+    await page.goto(BASE + "/", wait_until="load")
+    await page.wait_for_timeout(600)
+    keys = await page.evaluate("""() => navigator.serviceWorker.ready
+        .then(() => caches.keys()).catch(() => [])""")
+    record(any(k == "pss-v7" for k in keys), "N11 서비스 워커 캐시 pss-v7", keys)
+    await ctx.close()
+
+
 async def main():
     photos = make_assets()
     httpd = serve()
@@ -1368,6 +1630,9 @@ async def main():
 
         print("\n[M] 위치 이름 · 지도에서 고르기 (v1.3.0)")
         await suite_M(browser)
+
+        print("\n[N] 기록 동기화 · 눌러서 지도 안내 (v1.4.0)")
+        await suite_N(browser)
 
         await browser.close()
     httpd.shutdown()

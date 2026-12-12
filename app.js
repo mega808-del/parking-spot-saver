@@ -8,7 +8,7 @@
   var PHOTO_LS_KEY = 'pss.photos.v1';
   var MAX_PHOTOS = 2;
   var MAX_HISTORY = 20;
-  var VERSION = 'v1.3.0';
+  var VERSION = 'v1.4.0';
 
   /* 위치 이름(역지오코딩) · 지도 고르기 */
   var NOMINATIM_URL = 'https://nominatim.openstreetmap.org/reverse';
@@ -402,6 +402,7 @@
         active.gps.address = result.address || '';
         persist();
         renderHero();
+        renderHistory();
       }
     });
   }
@@ -473,6 +474,14 @@
     el.btnMapClose = $('btnMapClose');
     el.btnMapLocate = $('btnMapLocate');
     el.btnMapApply = $('btnMapApply');
+    el.navModal = $('navModal');
+    el.navSheet = $('navSheet');
+    el.navSpot = $('navSpot');
+    el.navSpotMeta = $('navSpotMeta');
+    el.navKakao = $('navKakao');
+    el.navNaver = $('navNaver');
+    el.navGoogle = $('navGoogle');
+    el.btnNavClose = $('btnNavClose');
     el.timerChips = $('timerChips');
     el.timerCustom = $('timerCustom');
     el.formError = $('formError');
@@ -540,6 +549,13 @@
     el.btnMapLocate.addEventListener('click', function () { locateForMap(false); });
     el.btnMapApply.addEventListener('click', applyMapPick);
 
+    /* 기록 → 지도 고르기 */
+    el.btnNavClose.addEventListener('click', closeNavChoice);
+    $('navBackdrop').addEventListener('click', closeNavChoice);
+    [el.navKakao, el.navNaver, el.navGoogle].forEach(function (a) {
+      a.addEventListener('click', closeNavChoice);
+    });
+
     /* 타이머 칩 */
     el.timerChips.addEventListener('click', function (e) {
       var btn = e.target.closest('.chip');
@@ -576,6 +592,7 @@
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
       if (!el.mapModal.hidden) { closeMapPick(); return; }
+      if (!el.navModal.hidden) { closeNavChoice(); return; }
       closeModal();
     });
 
@@ -1313,6 +1330,7 @@
         saved.address = result.address || '';
         persist();
         renderHero();
+        renderHistory();
       });
     }, function () {
       if (btn) { btn.disabled = false; btn.textContent = 'GPS 잡기'; }
@@ -1561,39 +1579,107 @@
     }, 6000);
   }
 
+  /* 최근 기록: 주차 중인 자리(state.active)도 맨 위에 "주차 중"으로 함께 보여 준다.
+     히어로와 기록 목록이 서로 다른 말을 하지 않게 하는 것이 이 함수의 역할이다. */
   function renderHistory() {
     el.historyList.innerHTML = '';
-    el.historyCount.textContent = String(state.history.length);
-    el.historyEmpty.hidden = state.history.length > 0;
-    if (!state.history.length) return;
+    var active = state.active;
+    var total = (active ? 1 : 0) + state.history.length;
+    el.historyCount.textContent = String(total);
+    el.historyEmpty.hidden = total > 0;
+    if (!total) return;
 
+    if (active) el.historyList.appendChild(historyItemEl(active, true));
     state.history.forEach(function (h) {
-      var li = document.createElement('li');
-      li.className = 'history-item';
-      li.setAttribute('data-id', h.id);
-      var meta = [];
-      if (h.tags && h.tags.length) meta.push(h.tags.join(' · '));
-      if (h.memo) meta.push(h.memo);
-      if (h.photos && h.photos.length) meta.push('사진 ' + h.photos.length + '장');
-      if (h.gps) meta.push('GPS 저장됨');
-      li.innerHTML =
-        '<div class="history-top">' +
-          (h.floor ? '<span class="floor-badge">' + esc(h.floor) + '</span>' : '') +
-          (h.pillar
-            ? '<span class="history-pillar">' + esc(h.pillar) + '</span>'
-            : '<span class="history-pillar history-pillar-solo">' + esc(spotLabel(h)) + '</span>') +
-          '<span class="history-when">' + esc(fmtWhen(h.parkedAt)) + '</span>' +
-        '</div>' +
-        (h.gps && h.gps.placeName ? '<p class="history-place">📍 ' + esc(h.gps.placeName) + '</p>' : '') +
-        (meta.length ? '<p class="history-meta">' + esc(meta.join(' · ')) + '</p>' : '') +
-        '<div class="history-actions">' +
-          '<button type="button" class="btn btn-reuse" data-act="reuse">여기 다시 주차</button>' +
-          '<button type="button" class="btn btn-del" data-act="del">삭제</button>' +
-        '</div>';
-      li.querySelector('[data-act="reuse"]').addEventListener('click', function () { reuseSpot(h.id); });
-      li.querySelector('[data-act="del"]').addEventListener('click', function () { deleteHistory(h.id); });
-      el.historyList.appendChild(li);
+      el.historyList.appendChild(historyItemEl(h, false));
     });
+  }
+
+  function hasGpsCoords(spot) {
+    return !!(spot && spot.gps && spot.gps.lat != null && spot.gps.lng != null);
+  }
+
+  function historyItemEl(h, isActive) {
+    var li = document.createElement('li');
+    li.className = 'history-item' + (isActive ? ' is-active' : '');
+    li.setAttribute('data-id', h.id);
+
+    var meta = [];
+    if (h.tags && h.tags.length) meta.push(h.tags.join(' · '));
+    if (h.memo) meta.push(h.memo);
+    if (h.photos && h.photos.length) meta.push('사진 ' + h.photos.length + '장');
+    if (h.gps) meta.push('GPS 저장됨');
+
+    var solo = spotLabel(h);
+    var body =
+      '<span class="history-top">' +
+        (isActive ? '<span class="live-badge">주차 중</span>' : '') +
+        (h.floor ? '<span class="floor-badge">' + esc(h.floor) + '</span>' : '') +
+        (h.pillar
+          ? '<span class="history-pillar">' + esc(h.pillar) + '</span>'
+          : ((h.floor && solo === String(h.floor)) ? ''   /* 층 이름을 두 번 쓰지 않는다 */
+            : '<span class="history-pillar history-pillar-solo">' + esc(solo) + '</span>')) +
+        '<span class="history-when">' + esc(fmtWhen(h.parkedAt)) + '</span>' +
+      '</span>' +
+      (h.gps && h.gps.placeName ? '<span class="history-place">📍 ' + esc(h.gps.placeName) + '</span>' : '') +
+      (meta.length ? '<span class="history-meta">' + esc(meta.join(' · ')) + '</span>' : '');
+
+    if (hasGpsCoords(h)) {
+      /* 지도로 안내할 수 있는 기록: 누르면 어떤 지도로 갈지 고르는 창이 열린다 */
+      var open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'history-open';
+      open.setAttribute('data-act', 'nav');
+      open.setAttribute('aria-label',
+        (isActive ? '주차 중인 자리' : spotLabel(h)) + ' — 어떤 지도로 안내받을지 고르기');
+      open.innerHTML = body + '<span class="history-hint">🗺️ 누르면 지도 안내</span>';
+      open.addEventListener('click', function () { openNavChoice(h, isActive); });
+      li.appendChild(open);
+    } else {
+      var plain = document.createElement('div');
+      plain.className = 'history-open is-static';
+      plain.innerHTML = body;
+      li.appendChild(plain);
+    }
+
+    /* 주차 중인 자리는 지도 안내만 연다. 실수로 지우거나 다시 주차하지 않도록
+       여기 다시 주차·삭제 버튼은 지난 기록에만 둔다. */
+    if (!isActive) {
+      var actions = document.createElement('div');
+      actions.className = 'history-actions';
+      actions.innerHTML =
+        '<button type="button" class="btn btn-reuse" data-act="reuse">여기 다시 주차</button>' +
+        '<button type="button" class="btn btn-del" data-act="del">삭제</button>';
+      actions.querySelector('[data-act="reuse"]').addEventListener('click', function () { reuseSpot(h.id); });
+      actions.querySelector('[data-act="del"]').addEventListener('click', function () { deleteHistory(h.id); });
+      li.appendChild(actions);
+    }
+    return li;
+  }
+
+  /* ───────────────── 어떤 지도로 안내받을까요? ───────────────── */
+  function openNavChoice(spot, isActive) {
+    if (!hasGpsCoords(spot)) return;
+    var gps = spot.gps;
+    var label = (isActive ? '주차 중 · ' : '') + spotLabel(spot);
+    el.navSpot.textContent = gps.placeName ? '📍 ' + gps.placeName : label;
+    var meta = [];
+    if (isActive) meta.push('주차 중');
+    if (spot.floor) meta.push(spot.floor);
+    if (spot.pillar) meta.push(spot.pillar);
+    meta.push(fmtWhen(spot.parkedAt));
+    el.navSpotMeta.textContent = meta.join(' · ');
+    el.navKakao.setAttribute('href', mapUrl('kakao', gps));
+    el.navNaver.setAttribute('href', mapUrl('naver', gps));
+    el.navGoogle.setAttribute('href', mapUrl('google', gps));
+    el.navModal.hidden = false;
+    document.body.classList.add('nav-open');
+    el.navSheet.focus();
+  }
+
+  function closeNavChoice() {
+    el.navModal.hidden = true;
+    document.body.classList.remove('nav-open');
   }
 
   /* ───────────────────────── 사진 크게 보기 / 삭제 ───────────────────────── */
