@@ -61,7 +61,7 @@ button{cursor:pointer;}
   display:flex;
   align-items:center;
   gap:11px;
-  padding:2px 2px 9px;
+  padding:2px 2px 7px;
 }
 .brand-mark{
   flex:none;
@@ -110,7 +110,7 @@ button{cursor:pointer;}
   color:var(--ink);
   box-shadow:var(--shadow);
   border:1.5px dashed #B9C6DE;
-  padding:10px 12px;
+  padding:9px 12px;
   margin-bottom:9px;
   display:flex;
   align-items:center;
@@ -393,7 +393,7 @@ button{cursor:pointer;}
   align-items:center;
   justify-content:space-between;
   gap:10px;
-  margin-bottom:11px;
+  margin-bottom:9px;
 }
 .card-head h2{
   margin:0;
@@ -426,7 +426,7 @@ button{cursor:pointer;}
   text-underline-offset:3px;
 }
 
-.field{margin-bottom:16px;}
+.field{margin-bottom:14px;}
 .field-last{margin-bottom:2px;}
 .label{
   display:block;
@@ -457,7 +457,7 @@ button{cursor:pointer;}
   grid-template-columns:repeat(4,minmax(0,1fr));
   gap:9px;
 }
-#floorChips .chip{min-height:54px;padding:0 6px;font-size:18.5px;}
+#floorChips .chip{min-height:52px;padding:0 6px;font-size:18.5px;}
 #floorChips .chip[data-floor="__custom"]{grid-column:span 2;font-size:17.5px;}
 /* 무료주차: 3칸 그리드 */
 #timerChips{
@@ -517,15 +517,15 @@ button{cursor:pointer;}
   background:linear-gradient(180deg,#F4F8FF,#E9F0FF);
   border:2px solid #BCCEF5;
   border-radius:var(--radius);
-  padding:9px 10px 8px;
-  margin-bottom:15px;
+  padding:9px 10px 6px;
+  margin-bottom:14px;
 }
 .capture-head{
   display:flex;
   align-items:center;
   justify-content:space-between;
   gap:8px;
-  margin:0 2px 9px;
+  margin:0 2px 7px;
 }
 .capture-head b{
   font-size:17px;
@@ -587,7 +587,7 @@ button{cursor:pointer;}
 .capture-status{
   display:flex;
   flex-direction:column;
-  gap:8px;
+  gap:6px;
   margin-top:8px;
 }
 .capture-status .photo-list{gap:9px;}
@@ -649,7 +649,7 @@ button{cursor:pointer;}
   font-weight:700;
   color:var(--ink-2);
   min-height:22px;
-  line-height:1.35;
+  line-height:1.32;
   word-break:keep-all;
 }
 .gps-status.ok{color:var(--green);font-weight:800;}

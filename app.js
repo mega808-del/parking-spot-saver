@@ -8,7 +8,7 @@
   var PHOTO_LS_KEY = 'pss.photos.v1';
   var MAX_PHOTOS = 2;
   var MAX_HISTORY = 20;
-  var VERSION = 'v1.2.0';
+  var VERSION = 'v1.2.1';
 
   var state = { active: null, history: [] };
   var editingId = null;          // 수정 중인 active id (null이면 새 기록)
@@ -443,7 +443,7 @@
     el.timerCustom.hidden = true;
     el.cameraInput.value = '';
     el.galleryInput.value = '';
-    el.gpsStatus.textContent = '층만 골라도 저장할 수 있어요.';
+    el.gpsStatus.textContent = '기둥 번호나 출구 사진을 최대 2장까지 담을 수 있어요. 안 찍어도 저장돼요.';
     el.gpsStatus.className = 'gps-status';
     el.btnGps.disabled = false;
     el.gpsLabel.textContent = 'GPS 위치 잡기';

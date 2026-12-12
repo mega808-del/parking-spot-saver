@@ -1,5 +1,5 @@
 /* Parking Spot Saver 서비스 워커: 오프라인 실행 + 홈 화면 설치 */
-var CACHE = 'pss-v3';
+var CACHE = 'pss-v4';
 var ASSETS = [
   './',
   './index.html',

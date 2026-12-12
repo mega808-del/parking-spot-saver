@@ -189,6 +189,12 @@ async def suite_A(ctx):
     record(await page.inner_text("#btnCamera") == "📷\n사진 촬영하기", "A10b 촬영 버튼 라벨", await page.inner_text("#btnCamera"))
     record("앨범에서 사진 고르기" in await page.inner_text("#btnGallery"), "A10c 앨범 버튼 라벨")
     record("GPS 위치 잡기" in await page.inner_text("#btnGps"), "A10d GPS 버튼 라벨")
+    badge = await page.inner_text(".capture-head span")
+    record(badge == "안 찍어도 됨", "A10e 사진 배지 문구(선택 사항임을 분명히)", badge)
+    record("선택 · 사진 2장" not in await page.inner_text("body"), "A10f 헷갈리는 옛 배지 문구 없음")
+    note = await page.inner_text("#gpsStatus")
+    record("최대 2장" in note and "안 찍어도" in note and "기둥" in note,
+           "A10g 사진 안내 문구(최대 2장·안 찍어도 저장)", note)
     record(await page.get_attribute("#cameraInput", "capture") == "environment", "A11 camera capture=environment")
     record("image/*" in (await page.get_attribute("#cameraInput", "accept") or ""), "A12 accept=image/*")
     record(await page.is_visible("#historyEmpty"), "A13 최근 기록 빈 안내")
@@ -760,7 +766,7 @@ async def suite_J(browser):
     await page.wait_for_timeout(300)
     await page.click("#btnGps")
     await page.wait_for_timeout(700)
-    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v2-captured-360.png"))
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v3-captured-360.png"))
     await page.click('#timerChips .chip[data-min="120"]')
     await page.click("#btnSave")
     await page.wait_for_timeout(1200)
@@ -821,6 +827,9 @@ async def suite_K(browser, photos):
     record(bool(st) and st["active"] and st["active"]["floor"] == "", "K5 사진만으로 저장 (층 없이)")
     record(await page.locator("#heroPhotos .hero-photo").count() == 1, "K6 사진만 저장해도 히어로에 사진")
     record("사진으로 저장" in await page.inner_text("#hero"), "K7 히어로 문구", await page.inner_text("#heroFloor"))
+    reset_note = await page.evaluate("() => document.getElementById('gpsStatus').textContent")
+    record("최대 2장" in reset_note and "안 찍어도" in reset_note,
+           "K7g 저장 후에도 사진 안내 문구가 돌아옴", reset_note)
 
     # 사진만 저장한 기록도 수정 화면이 정상으로 열린다 (층 없음 → 직접입력 오해 없음)
     await page.click("#btnEdit")

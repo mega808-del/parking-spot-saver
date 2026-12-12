@@ -15,7 +15,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="주차 위치">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="stylesheet" href="./app.css?v=1.2.0">
+<link rel="stylesheet" href="./app.css?v=1.2.1">
 </head>
 <body>
 <div class="app">
@@ -42,7 +42,7 @@
       <div class="capture-panel">
         <p class="capture-head">
           <b>먼저 찍기</b>
-          <span>선택 · 사진 2장</span>
+          <span>안 찍어도 됨</span>
         </p>
         <div class="capture-bar">
           <button type="button" class="cap-btn cap-btn-primary" id="btnCamera">
@@ -60,7 +60,7 @@
         </div>
         <div class="capture-status" id="captureStatus">
           <div class="photo-list" id="photoList"></div>
-          <p class="gps-status" id="gpsStatus">층만 골라도 저장할 수 있어요.</p>
+          <p class="gps-status" id="gpsStatus">기둥 번호나 출구 사진을 최대 2장까지 담을 수 있어요. 안 찍어도 저장돼요.</p>
         </div>
         <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
         <input id="galleryInput" type="file" accept="image/*" hidden>
@@ -139,7 +139,7 @@
     </section>
 
     <footer class="foot">
-      <p class="foot-line"><strong>Parking Spot Saver</strong> <span id="versionLabel">v1.2.0</span></p>
+      <p class="foot-line"><strong>Parking Spot Saver</strong> <span id="versionLabel">v1.2.1</span></p>
       <p class="foot-line">
         <a href="https://mega808-del.github.io/cozypick-privacy/" target="_blank" rel="noopener">개인정보처리방침</a>
         <span class="dot">·</span>
@@ -167,6 +167,6 @@
   <button type="button" id="toastAction" hidden>실행취소</button>
 </div>
 
-<script src="./app.js?v=1.2.0"></script>
+<script src="./app.js?v=1.2.1"></script>
 </body>
 </html>
