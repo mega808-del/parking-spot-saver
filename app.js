@@ -8,7 +8,7 @@
   var PHOTO_LS_KEY = 'pss.photos.v1';
   var MAX_PHOTOS = 2;
   var MAX_HISTORY = 20;
-  var VERSION = 'v1.1.0';
+  var VERSION = 'v1.2.0';
 
   var state = { active: null, history: [] };
   var editingId = null;          // 수정 중인 active id (null이면 새 기록)
@@ -446,7 +446,7 @@
     el.gpsStatus.textContent = '층만 골라도 저장할 수 있어요.';
     el.gpsStatus.className = 'gps-status';
     el.btnGps.disabled = false;
-    el.gpsLabel.textContent = 'GPS';
+    el.gpsLabel.textContent = 'GPS 위치 잡기';
     syncFloorChips();
     syncTagChips();
     syncTimerChips();
@@ -518,14 +518,14 @@
       return;
     }
     el.btnGps.disabled = true;
-    el.gpsLabel.textContent = '찾는 중';
+    el.gpsLabel.textContent = '찾는 중…';
     setGpsStatus('GPS 신호를 잡고 있어요. 잠시만 기다려 주세요.', '');
     var done = false;
     var finish = function () {
       if (done) return;
       done = true;
       el.btnGps.disabled = false;
-      el.gpsLabel.textContent = 'GPS';
+      el.gpsLabel.textContent = 'GPS 위치 잡기';
     };
     var timer = setTimeout(function () {
       finish();

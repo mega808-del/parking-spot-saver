@@ -13,6 +13,8 @@
   I. 서비스 워커 오프라인 캐시
   J. 스크린샷 캡처 (downloads/)
   K. 첫 화면 동선: 360×740 스크롤 없이 촬영·앨범·GPS·층 + 사진만 / GPS만 저장
+  L. 버튼 확대·위→아래 세로 배치 (v1.2.0): 촬영→앨범→GPS 풀폭 세로 배치, 층 4칸·타이머 3칸·표시 2칸 그리드
+     각 버튼 높이·글씨 크기·글자 잘림 없음, 히어로·기록 버튼 크기
 
 실행: python3 test/run_checks.py
 """
@@ -184,9 +186,9 @@ async def suite_A(ctx):
     record(await page.locator("#tagChips .chip").count() == 4, "A8 빠른 표시 4개")
     record(await page.locator("#timerChips .chip").count() == 6, "A9 타이머 프리셋 6개")
     record(await page.locator(".capture-bar .cap-btn").count() == 3, "A10 촬영/앨범/GPS 3버튼")
-    record(await page.inner_text("#btnCamera") == "📷\n촬영", "A10b 촬영 버튼 라벨", await page.inner_text("#btnCamera"))
-    record("앨범" in await page.inner_text("#btnGallery"), "A10c 앨범 버튼 라벨")
-    record("GPS" in await page.inner_text("#btnGps"), "A10d GPS 버튼 라벨")
+    record(await page.inner_text("#btnCamera") == "📷\n사진 촬영하기", "A10b 촬영 버튼 라벨", await page.inner_text("#btnCamera"))
+    record("앨범에서 사진 고르기" in await page.inner_text("#btnGallery"), "A10c 앨범 버튼 라벨")
+    record("GPS 위치 잡기" in await page.inner_text("#btnGps"), "A10d GPS 버튼 라벨")
     record(await page.get_attribute("#cameraInput", "capture") == "environment", "A11 camera capture=environment")
     record("image/*" in (await page.get_attribute("#cameraInput", "accept") or ""), "A12 accept=image/*")
     record(await page.is_visible("#historyEmpty"), "A13 최근 기록 빈 안내")
@@ -745,7 +747,7 @@ async def suite_J(browser):
     page.on("pageerror", lambda e: errors.append("pageerror: %s" % e))
     await page.goto(BASE + "/", wait_until="load")
     await page.wait_for_timeout(400)
-    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v2-home-360.png"), full_page=False)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v3-home-360.png"), full_page=False)
 
     await page.click('#floorChips .chip[data-floor="B2"]')
     await page.fill("#pillarInput", "C-14")
@@ -771,7 +773,7 @@ async def suite_J(browser):
         localStorage.setItem('pss.v1', JSON.stringify(s)); }""")
     await page.reload(wait_until="load")
     await page.wait_for_timeout(700)
-    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v2-saved-360.png"), full_page=False)
+    await page.screenshot(path=os.path.join(DOWNLOADS, "parking-spot-saver-v3-saved-360.png"), full_page=False)
     await page.screenshot(path=os.path.join(BROWSER_DIR, "pss-saved-full-360.png"), full_page=True)
     record(not errors, "J1 콘솔 오류 없음", errors[:4])
     await ctx.close()
@@ -865,6 +867,108 @@ async def suite_K(browser, photos):
     await ctx.close()
 
 
+# ───── L. 버튼 확대 · 위→아래 세로 배치 (v1.2.0) ─────
+SIZES_JS = """() => {
+  const lines = el => { const r = document.createRange(); r.selectNodeContents(el);
+    return [...r.getClientRects()].length; };
+  const one = el => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+    return {x:Math.round(r.x), y:Math.round(r.y), w:Math.round(r.width), h:Math.round(r.height),
+            font:Math.round(parseFloat(cs.fontSize) * 10) / 10, lines:lines(el),
+            text:(el.innerText || '').replace(/\\n/g, '/').trim()}; };
+  const m = sel => { const el = document.querySelector(sel); return el ? one(el) : null; };
+  const list = sel => [...document.querySelectorAll(sel)].map(one);
+  const labelFit = [...document.querySelectorAll('.cap-btn')].map(b => {
+    const l = b.querySelector('.cap-label'); if (!l) return {text: '', ok: false};
+    const lb = l.getBoundingClientRect(), bb = b.getBoundingClientRect();
+    return {text: l.textContent, ok: lb.right <= bb.right - 1 && lb.left >= bb.left + 1};
+  });
+  return {camera: m('#btnCamera'), gallery: m('#btnGallery'), gps: m('#btnGps'), save: m('#btnSave'),
+          pillar: m('#pillarInput'), field: m('#memoInput'),
+          floors: list('#floorChips .chip'), timer: list('#timerChips .chip'), tags: list('#tagChips .chip'),
+          maps: list('.map-btn'), actions: list('.hero-actions .btn'), hist: list('.history-actions .btn'),
+          heroEdit: m('#btnEdit'), labelFit};
+}"""
+
+
+async def suite_L(browser):
+    now = int(datetime.now().timestamp() * 1000)
+    for W in (360, 320):
+        ctx = await browser.new_context(viewport={"width": W, "height": 740}, device_scale_factor=2,
+                                        locale="ko-KR")
+        page = await ctx.new_page()
+        await page.goto(BASE + "/", wait_until="load")
+        await page.evaluate("() => localStorage.clear()")
+        await page.reload(wait_until="load")
+        await page.wait_for_timeout(280)
+        s = await page.evaluate(SIZES_JS)
+        cam, gal, gps, save = s["camera"], s["gallery"], s["gps"], s["save"]
+
+        # 1) 촬영 → 앨범 → GPS 순서로 위에서 아래로 한 줄씩
+        record(gal["y"] >= cam["y"] + cam["h"], "L1 %dpx 촬영이 앨범보다 위" % W, (cam["y"], cam["h"], gal["y"]))
+        record(gps["y"] >= gal["y"] + gal["h"], "L2 %dpx 앨범이 GPS보다 위" % W, (gal["y"], gal["h"], gps["y"]))
+        record(min(cam["w"], gal["w"], gps["w"]) >= int(W * 0.65), "L3 %dpx 촬영·앨범·GPS 풀폭 넓이" % W,
+               (cam["w"], gal["w"], gps["w"]))
+        record(cam["h"] >= 62 and cam["font"] >= 20, "L4 %dpx 촬영 버튼 큼(높이·글씨)" % W, (cam["h"], cam["font"]))
+        record(gal["h"] >= 56 and gal["font"] >= 18, "L5 %dpx 앨범 버튼 큼" % W, (gal["h"], gal["font"]))
+        record(gps["h"] >= 56 and gps["font"] >= 18, "L6 %dpx GPS 버튼 큼" % W, (gps["h"], gps["font"]))
+        record(all(l["ok"] for l in s["labelFit"]), "L7 %dpx 촬영·앨범·GPS 글자가 버튼 안에 들어감" % W,
+               s["labelFit"])
+
+        # 2) 층: 4칸 그리드, 글씨 한 줄
+        floors = s["floors"]
+        record(len(floors) == 7, "L8 %dpx 층 버튼 7개" % W, len(floors))
+        record(all(f["h"] >= 52 and f["font"] >= 16.5 for f in floors), "L9 %dpx 층 버튼 큼(높이·글씨)" % W,
+               [(f["text"], f["h"], f["font"]) for f in floors])
+        record(len({f["x"] for f in floors}) == 4, "L10 %dpx 층 버튼 4칸 그리드" % W,
+               sorted({f["x"] for f in floors}))
+        record(len({f["y"] for f in floors}) <= 3, "L11 %dpx 층 버튼 3줄 안에 모두" % W,
+               sorted({f["y"] for f in floors}))
+        record(all(f["lines"] == 1 for f in floors), "L12 %dpx 층 버튼 글씨 한 줄" % W,
+               [(f["text"], f["lines"]) for f in floors])
+
+        # 3) 무료주차·빠른 표시 칩
+        record(all(c["h"] >= 52 and c["font"] >= 16.5 for c in s["timer"]), "L13 %dpx 무료주차 칩 큼" % W,
+               [(c["text"], c["h"], c["font"]) for c in s["timer"]])
+        record(all(c["lines"] == 1 for c in s["timer"]), "L14 %dpx 무료주차 칩 글씨 한 줄" % W,
+               [(c["text"], c["lines"]) for c in s["timer"]])
+        record(all(c["h"] >= 52 and c["font"] >= 16 for c in s["tags"]), "L15 %dpx 빠른 표시 칩 큼" % W,
+               [(c["text"], c["h"], c["font"]) for c in s["tags"]])
+        record(all(c["lines"] == 1 for c in s["tags"]), "L16 %dpx 빠른 표시 글씨 한 줄" % W,
+               [(c["text"], c["lines"]) for c in s["tags"]])
+
+        # 4) 입력칸·저장 버튼
+        record(s["pillar"]["h"] >= 66 and s["field"]["h"] >= 56, "L17 %dpx 입력칸 큼" % W,
+               (s["pillar"]["h"], s["field"]["h"]))
+        record(save["h"] >= 60 and save["font"] >= 19, "L18 %dpx 저장 버튼 큼(높이·글씨)" % W,
+               (save["h"], save["font"]))
+
+        # 5) 저장된 화면: 지도·공유·출차·기록 버튼
+        await page.evaluate("""s => localStorage.setItem('pss.v1', JSON.stringify(s))""",
+                            {"active": {"id": "l1", "floor": "B2", "pillar": "C-14", "tags": ["엘리베이터 앞"],
+                                        "memo": "", "parkedAt": now - 60000, "photos": [],
+                                        "gps": {"lat": 37.5665, "lng": 126.978, "acc": 9, "at": now},
+                                        "freeMinutes": 120, "notified": False},
+                             "history": [{"id": "l0", "floor": "B3", "pillar": "A-7", "tags": [],
+                                          "memo": "", "parkedAt": now - 86400000, "leftAt": now - 86000000,
+                                          "photos": [], "gps": None, "freeMinutes": None}]})
+        await page.reload(wait_until="load")
+        await page.wait_for_timeout(400)
+        s = await page.evaluate(SIZES_JS)
+        record(all(m["h"] >= 54 and m["font"] >= 16 for m in s["maps"]), "L19 %dpx 지도 버튼 큼" % W,
+               [(m["text"], m["h"], m["font"]) for m in s["maps"]])
+        record(all(m["lines"] == 1 for m in s["maps"]), "L20 %dpx 지도 버튼 글씨 한 줄" % W,
+               [(m["text"], m["lines"]) for m in s["maps"]])
+        record(all(a["h"] >= 60 and a["font"] >= 18 for a in s["actions"]), "L21 %dpx 공유·출차 버튼 큼" % W,
+               [(a["text"], a["h"], a["font"]) for a in s["actions"]])
+        record(all(h["h"] >= 50 and h["font"] >= 16.5 for h in s["hist"]), "L22 %dpx 다시주차·삭제 버튼 큼" % W,
+               [(h["text"], h["h"], h["font"]) for h in s["hist"]])
+        record(all(h["lines"] == 1 for h in s["hist"]), "L23 %dpx 다시주차·삭제 글씨 한 줄" % W,
+               [(h["text"], h["lines"]) for h in s["hist"]])
+        record(s["heroEdit"]["h"] >= 46 and s["heroEdit"]["font"] >= 16, "L24 %dpx 위치 수정 버튼 큼" % W,
+               (s["heroEdit"]["h"], s["heroEdit"]["font"]))
+        await ctx.close()
+
+
 async def main():
     photos = make_assets()
     httpd = serve()
@@ -921,6 +1025,9 @@ async def main():
 
         print("\n[K] 첫 화면 동선 360×740 · 사진만/GPS만 저장")
         await suite_K(browser, photos)
+
+        print("\n[L] 버튼 확대 · 위→아래 세로 배치 (v1.2.0)")
+        await suite_L(browser)
 
         await browser.close()
     httpd.shutdown()
