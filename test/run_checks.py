@@ -299,7 +299,7 @@ async def suite_A(ctx):
     record(await page.is_hidden("#formClose"), "A13c 새 기록 화면에 닫기 버튼 숨김")
     foot = await page.inner_text(".foot")
     record("cozypick-privacy" in await page.get_attribute(".foot a", "href"), "A14 개인정보처리방침 링크")
-    record("mega70707@gmail.com" in foot, "A15 문의 메일 표기")
+    record("cozypick804@gmail.com" in foot, "A15 문의 메일 표기")
     # 아이콘 응답
     for path in ("icons/icon-192.png", "icons/icon-512.png", "icons/icon.svg", "icons/icon-maskable-512.png"):
         ok = await page.evaluate("""p => fetch(p).then(r => r.ok)""", path)

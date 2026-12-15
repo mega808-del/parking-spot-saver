@@ -7,7 +7,7 @@ OpenStreetMap(Nominatim)으로 전송되고, 지도 화면은 OpenStreetMap 지�
 
 - 라이브: https://mega808-del.github.io/parking-spot-saver/
 - 개인정보처리방침: https://mega808-del.github.io/cozypick-privacy/
-- 문의: mega70707@gmail.com
+- 문의: cozypick804@gmail.com
 
 ## 기능
 
